@@ -35,14 +35,24 @@ pub mod ffi {
     struct RasterResultF32 {
         width: u32,
         height: u32,
-        data: Vec<f32>, 
+        data: Vec<f32>,
+        error: String,
+    }
+
+    struct TypstLayoutResult {
+        svg: String,
+        width_pt: f64,
+        height_pt: f64,
+        width_in: f64,
+        height_in: f64,
         error: String,
     }
 
     extern "Rust" {
         fn render_typst_to_svg(code: &str) -> RenderResult;
+        fn layout_typst(code: &str) -> TypstLayoutResult;
         fn render_typst_sequence(template_code: &str, params_json: &str) -> SvgSequenceResult;
-        
+
         //// Rasterize an SVG to an RGBA8 pixel buffer using `resvg` + `tiny-skia`.
         ///
         /// Output format:
@@ -51,7 +61,7 @@ pub mod ffi {
         ///
         /// Standard SVG coordinates assume 96 pixels per inch.
         fn rasterize_svg(svg: &str, dpi: f32) -> RasterResult;
-        
+
         /// Compile Typst -> SVG -> SDF
         fn render_typst_to_sdf_f32(code: &str, dpi: f32) -> RasterResultF32;
 
@@ -64,7 +74,7 @@ pub mod ffi {
         /// Input rasterization is premultiplied RGBA (from tiny-skia), but AA-edge RGB is ignored
         /// during color seeding to avoid premultiplication artifacts.
         fn render_typst_to_rgba_esdt(code: &str, dpi: f32, spread: f32) -> RasterResult;
-        
+
         /// Same as `render_typst_to_rgba_esdt` above, but returns packed float data in `[R, G, B, D]` layout:
         /// - `R,G,B` are straight propagated colors in `[0, 1]`
         /// - `D` is signed distance in pixel units (`<0` inside, `>0` outside)
@@ -373,6 +383,43 @@ pub fn render_typst_to_svg(code: &str) -> ffi::RenderResult {
         }
         Err(errs) => ffi::RenderResult {
             svg: String::new(),
+            error: format!("{:?}", errs),
+        },
+    }
+}
+
+pub fn layout_typst(code: &str) -> ffi::TypstLayoutResult {
+    let world = MemoryWorld::new(code, None);
+
+    match typst::compile::<typst::layout::PagedDocument>(&world).output {
+        Ok(doc) => {
+            if doc.pages.is_empty() {
+                return ffi::TypstLayoutResult {
+                    svg: String::new(),
+                    width_pt: 0.0,
+                    height_pt: 0.0,
+                    width_in: 0.0,
+                    height_in: 0.0,
+                    error: String::new(),
+                };
+            }
+
+            let frame = &doc.pages[0].frame;
+            ffi::TypstLayoutResult {
+                svg: typst_svg::svg_frame(frame),
+                width_pt: frame.width().to_pt(),
+                height_pt: frame.height().to_pt(),
+                width_in: frame.width().to_inches(),
+                height_in: frame.height().to_inches(),
+                error: String::new(),
+            }
+        }
+        Err(errs) => ffi::TypstLayoutResult {
+            svg: String::new(),
+            width_pt: 0.0,
+            height_pt: 0.0,
+            width_in: 0.0,
+            height_in: 0.0,
             error: format!("{:?}", errs),
         },
     }

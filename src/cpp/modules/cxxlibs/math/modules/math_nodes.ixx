@@ -47,6 +47,7 @@ public:
   }
 };
 
+// You may think of it as a uniform from OpenGL
 template <typename T> class ParamNode : public ValueNode<T> {
 public:
   explicit ParamNode(T value) : ValueNode<T>(value) {}

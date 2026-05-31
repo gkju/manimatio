@@ -4,6 +4,7 @@ module;
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <stduuid/uuid.h>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -21,14 +22,10 @@ struct StaticDim {
 };
 
 struct DynamicDim {
-  std::uint32_t id;
+  uuids::uuid id;
 };
 
-struct SymbolicDim {
-  std::string name;
-};
-
-using Dim = std::variant<StaticDim, DynamicDim, SymbolicDim>;
+using Dim = std::variant<StaticDim, DynamicDim>;
 
 struct TensorType {
   ScalarKind element;
@@ -108,4 +105,4 @@ struct UnsupportedDesc {
 
 using NodeDesc = std::variant<ConstantDesc, ParamDesc, VarDesc, IntrinsicDesc,
                               OpaqueFuncDesc, UnsupportedDesc>;
-};
+}; // namespace math
