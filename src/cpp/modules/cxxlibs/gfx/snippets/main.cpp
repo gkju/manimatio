@@ -1,7 +1,6 @@
 #include "rust_bridge/lib.h"
 #include <OpenImageIO/imageio.h>
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iomanip>
