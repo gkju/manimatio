@@ -13,6 +13,8 @@ module;
 
 export module smodel:sobj;
 
+import :obj;
+
 namespace impl {
 class SObj {
   uuids::uuid id;
@@ -20,4 +22,6 @@ class SObj {
 };
 } // namespace impl
 
-export namespace smodel {};
+export namespace smodel {
+using SObj = Obj<impl::SObj>;
+};

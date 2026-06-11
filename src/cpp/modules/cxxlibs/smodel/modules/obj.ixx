@@ -1,14 +1,8 @@
 module;
 
-#include <algorithm>
-#include <cmath>
 #include <concepts>
-#include <functional>
 #include <memory>
-#include <tuple>
-#include <type_traits>
 #include <utility>
-#include <vector>
 
 export module smodel:obj;
 

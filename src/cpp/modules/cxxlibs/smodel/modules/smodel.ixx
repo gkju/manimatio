@@ -1,9 +1,7 @@
 export module smodel;
 
+export import :obj;
 export import :sobj;
-
-export namespace smodel {
-class Scene {};
-
-class Animator {};
-}; // namespace smodel
+export import :sobj.typst;
+export import :render;
+export import :scene;
