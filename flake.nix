@@ -13,20 +13,21 @@
       devShells = forAllSystems (system:
         let 
           pkgs = import nixpkgs { inherit system; };
-          stdenv = pkgs.clangStdenv;
+          stdenv = pkgs.llvmPackages.libcxxStdenv;
+          clangTools = pkgs.clang-tools.override { enableLibcxx = true; };
 
 	        clangScanDepsWrapper = pkgs.writeShellScriptBin "clang-scan-deps" ''
             # Dynamically extract the hidden includes at RUNTIME so Ninja can't strip them
             INCLUDES=$(clang++ -E -x c++ - -v 2>&1 </dev/null | awk '/#include <...>/ {flag=1; next} /End of search/ {flag=0} flag {printf "-isystem %s ", $1}')
             
             # Forward everything to the real scanner
-            exec ${pkgs.clang-tools}/bin/clang-scan-deps "$@" $INCLUDES
+            exec ${clangTools}/bin/clang-scan-deps "$@" $INCLUDES
           '';
 
           # Base packages
           commonPackages = with pkgs; [
             cmake ninja
-            stdenv.cc lld llvm clang-tools
+            stdenv.cc lld llvm clangTools
             clangScanDepsWrapper
             rustc cargo
             git pkg-config
@@ -65,12 +66,8 @@
               
               mkdir -p "$VCPKG_DOWNLOADS" "$VCPKG_DEFAULT_BINARY_CACHE"
               
-              # Isolate the standard library hack to Linux only
-              ${pkgs.lib.optionalString pkgs.stdenv.isLinux ''
-                export STDCXX_PATH="${pkgs.stdenv.cc.cc.lib}/lib"
-                export LD_LIBRARY_PATH="$STDCXX_PATH:$LD_LIBRARY_PATH"
-                export NIX_LDFLAGS="-L$STDCXX_PATH $NIX_LDFLAGS"
-              ''}
+              # Keep the Rust CXX bridge on the same C++ ABI as the compiler.
+              export CXXSTDLIB="c++"
 
               if [ ! -f "$VCPKG_ROOT/bootstrap-vcpkg.sh" ]; then
                 echo "ERROR: $VCPKG_ROOT/bootstrap-vcpkg.sh not found."
@@ -86,7 +83,7 @@
               fi
 
               mkdir -p .direnv
-              ln -sf "${pkgs.clang-tools}/bin/clangd" .direnv/clangd
+              ln -sf "${clangTools}/bin/clangd" .direnv/clangd
 
               PRESET_BUILD_DIR="build/nix-dev"
 

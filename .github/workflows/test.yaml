@@ -10,6 +10,14 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
 
+    env:
+      # Cargo runs inside Ninja; limit both to leave memory for the runner.
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CARGO_BUILD_JOBS: "1"
+      # Typst's debug info is costly, and CI does not reuse incremental builds.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+
     permissions:
       contents: read
       issues: read
@@ -40,7 +48,7 @@ jobs:
           path: |
             .vcpkg/downloads
             .vcpkg/bincache
-          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json', 'flake.nix', 'flake.lock') }}
           restore-keys: |
             ${{ runner.os }}-vcpkg-
 
