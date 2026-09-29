@@ -55,7 +55,8 @@ jobs:
       - name: Configure
         run: |
           echo "::group::Configure"
-          nix develop -c cmake --preset nix-dev
+          nix develop -c cmake --preset nix-dev \
+            "-DVCPKG_INSTALL_OPTIONS=--clean-buildtrees-after-build;--clean-packages-after-build"
           echo "::endgroup::"
 
       - name: Build
