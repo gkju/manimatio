@@ -1,0 +1,113 @@
+# Math storage and values
+
+`import math;` exports the following types. Arithmetic operators and broadcasting
+for these types are intentionally not implemented yet.
+
+- `Array<T>` is a flat, exclusively owned allocation with a runtime element
+  count. It has linear indexing and `std::span` views, but no shape or strides.
+  Copying it copies its elements; moving it transfers the allocation.
+- `Tensor<T, Extents...>` is an immutable, dimension-aware snapshot backed by a
+  shared buffer. Copies share the buffer at every size. There is no inline mode;
+  use `Vec`/`Matrix` for small values that must not allocate.
+- `MutableTensor<T, Extents...>` is an exclusively owned working value with the
+  same indexing and shape interface. Copies are deep. It can be read and written
+  directly, including through its mutable `mdspan` view.
+- `Vec<T, N>` and `Matrix<T, Rows, Columns>` are compact renderer value types.
+  Their only storage is a fixed `std::array`. `Vec2`, `Vec3`, and `Matrix4x4`
+  retain the existing double-precision names. These types are not tensor handles.
+
+## Shapes and initialization
+
+`math::DynExtent` marks an extent whose size is supplied at runtime. The number
+of axes remains static. Dimension constructors take only the dynamic sizes,
+in axis order. Alternatively, pass the type's `Shape` (`std::extents`).
+
+```cpp
+math::MutableTensor<float, math::DynExtent, 3, 4> work(8); // [8, 3, 4]
+work[0, 1, 2] = 5;
+work[0, 1, 3] = work[0, 1, 2] + 1;
+auto value = std::move(work).freeze();
+
+math::Tensor<int, 2, 3> fixed{{1, 2, 3, 4, 5, 6}}; // row-major
+```
+
+Default construction zero-initializes elements. Dynamic extents default to zero;
+a rank-zero tensor contains one scalar, accessed with `tensor[]`.
+
+## Transposes and permutations
+
+`transpose()` swaps the last two axes, so `[b, m, n]` becomes `[b, n, m]`.
+It requires at least two axes. `permute<Axes...>()` accepts a compile-time
+permutation of every axis, retaining any static extent information.
+
+```cpp
+auto transposed = value.transpose();       // [8, 4, 3]
+auto permuted = value.permute<2, 0, 1>();   // [4, 8, 3]
+```
+
+Immutable transposes and permutations share the same buffer and change only
+shape and strides. They allocate no storage, copy no elements, leave the source
+unchanged, and survive its destruction. This applies to every tensor size and
+also to calls on `std::move(value)`.
+
+A mutable lvalue permutation makes an independent deep copy; permuting a mutable
+rvalue moves its buffer instead. Neither creates shared writable aliases.
+Compact `Matrix::transpose()` returns a compact value copy.
+
+## Updates
+
+```cpp
+auto next = value.updated([](auto &out) {
+  // out is an ordinary MutableTensor; reads see earlier writes in this callback.
+  out[0, 1, 2] = 10;
+  out[0, 1, 3] = out[0, 1, 2] + 1;
+}); // value is unchanged
+
+auto editable = value.to_mutable();          // independent writable copy
+editable[0, 1, 2] = 20;
+auto snapshot = std::move(editable).freeze(); // transfer the buffer, no element copy
+```
+
+`updated()` copies into one mutable working value, batches all writes there,
+then freezes it. `to_mutable()` and `updated()` always preserve their input,
+including on `std::move(value)`. There are no reference-count-dependent writes
+to immutable storage. `freeze()` moves the mutable buffer into a shared,
+read-only owner; it allocates an ownership record, not another element buffer.
+
+`view()` borrows storage and is lvalue-only; it does not keep the buffer alive.
+Tensor views always have `const T` elements. Keep an owning tensor alive while
+using a view. Transpose and permutation do not invalidate existing views.
+Do not keep writable references/views after `freeze()` or let them escape an
+`updated()` callback. Concurrent access to mutable values requires external
+synchronization.
+
+Store immutable tensors in expression nodes. Assign a finished snapshot to a
+`Param` to invalidate dependents once; editing a separate working value does not
+alter parameters, cached results, or previously evaluated snapshots. Callbacks
+used by `math::apply` must depend only on their declared graph inputs.
+
+## Future JIT/CUDA boundary
+
+The current implementation owns host memory; it is not a CUDA runtime or kernel
+ABI. Keep ownership separate from the representation a backend evaluates:
+
+- Graph operations describe tensor values, element types, shapes, and axes.
+  Construction, transpose, permutation, and indexing need explicit operation
+  identities for lowering. An arbitrary `apply()` lambda or `updated()` callback
+  is opaque and is not automatically compilable.
+- Lowered buffers need a pointer in the correct address space, an element
+  offset (currently zero), extents, and element strides. `view()` exposes the
+  host pointer and layout today; a CUDA executor must manage device allocations
+  and transfers separately. Do not copy the owning C++ object to a kernel.
+- Shared ownership stays in the host executor. Kernels receive only buffer
+  descriptors. Transpose/permutation can reorder metadata or kernel indexing;
+  a backend that requires contiguous inputs may need to materialize them.
+- Buffer reuse is a backend liveness/aliasing decision, not part of immutable
+  tensor semantics. Immutability does not determine when asynchronous work
+  finishes: the executor must retain buffers until all uses complete, including
+  uses from other CUDA streams.
+
+This separation follows the tensor-to-buffer model described in
+[MLIR bufferization](https://mlir.llvm.org/docs/Bufferization/). Device buffer
+lifetimes must also respect
+[CUDA stream ordering](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__MEMORY__POOLS.html).

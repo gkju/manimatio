@@ -9,16 +9,21 @@ import math;
 
 namespace {
 template <typename T>
-concept HasTemporaryView = requires(T &&value) {
-  std::move(value).view();
-};
+concept HasTemporaryView = requires(T &&value) { std::move(value).view(); };
 } // namespace
 
-TEST_CASE("Static arrays and spatial aliases", "[math][array]") {
+TEST_CASE("Renderer math types have compact value storage", "[math][small]") {
+  STATIC_REQUIRE(sizeof(math::Vec2) == 2 * sizeof(double));
+  STATIC_REQUIRE(sizeof(math::Vec3) == 3 * sizeof(double));
+  STATIC_REQUIRE(sizeof(math::Matrix4x4) == 16 * sizeof(double));
+  STATIC_REQUIRE(std::is_trivially_copyable_v<math::Vec3>);
+  STATIC_REQUIRE(std::is_trivially_copyable_v<math::Matrix4x4>);
   constexpr math::Vec2 point{{2.0, 3.0}};
   STATIC_REQUIRE(point[0] == 2.0);
   STATIC_REQUIRE(point[1] == 3.0);
   STATIC_REQUIRE(point.size() == 2);
+  STATIC_REQUIRE(point.x() == 2.0);
+  STATIC_REQUIRE(point.y() == 3.0);
 
   math::Matrix4x4 matrix;
   REQUIRE(matrix.rank() == 2);
@@ -27,32 +32,44 @@ TEST_CASE("Static arrays and spatial aliases", "[math][array]") {
   matrix[1, 2] = 7.0;
   REQUIRE(matrix.view().data_handle()[6] == 7.0);
 
-  math::Array<double> scalar;
-  REQUIRE(scalar.rank() == 0);
-  REQUIRE(scalar.size() == 1);
-  scalar[] = 4.0;
-  REQUIRE(scalar[] == 4.0);
+  constexpr math::Matrix<int, 2, 3> rectangular{{1, 2, 3, 4, 5, 6}};
+  constexpr auto transposed = rectangular.transpose();
+  STATIC_REQUIRE(transposed.extent(0) == 3);
+  STATIC_REQUIRE(transposed.extent(1) == 2);
+  STATIC_REQUIRE(transposed[2, 1] == 6);
 }
 
-TEST_CASE("Arrays accept only dynamic extent arguments", "[math][array]") {
-  using Mixed = math::Array<double, math::DynExtent, 3, math::DynExtent>;
-  STATIC_REQUIRE(std::is_constructible_v<Mixed, int, unsigned>);
-  STATIC_REQUIRE_FALSE(std::is_constructible_v<Mixed, int>);
-  STATIC_REQUIRE_FALSE(std::is_constructible_v<Mixed, int, int, int>);
-
-  Mixed values(2, 4u);
-  REQUIRE(values.extent(0) == 2);
-  REQUIRE(values.extent(1) == 3);
-  REQUIRE(values.extent(2) == 4);
+TEST_CASE("Arrays are flat allocations with deep copies", "[math][array]") {
+  math::Array<int> values(24);
   REQUIRE(values.size() == 24);
-  values[1, 2, 3] = 9.0;
-  REQUIRE(values.view().data_handle()[23] == 9.0);
+  REQUIRE(values[23] == 0);
+  values[23] = 9;
+  REQUIRE(values.view()[23] == 9);
+  auto copy = values;
+  copy[23] = 10;
+  REQUIRE(values[23] == 9);
+  REQUIRE(copy.data() != values.data());
 
-  Mixed empty;
-  REQUIRE(empty.extent(0) == 0);
-  REQUIRE(empty.extent(1) == 3);
-  REQUIRE(empty.extent(2) == 0);
+  auto *allocation = copy.data();
+  auto moved = std::move(copy);
+  REQUIRE(moved.data() == allocation);
+  REQUIRE(copy.size() == 0);
+  REQUIRE(copy.data() == nullptr);
+
+  math::Array<int> empty;
   REQUIRE(empty.size() == 0);
+  REQUIRE(empty.view().empty());
+  empty = moved;
+  empty[0] = 7;
+  REQUIRE(moved[0] == 0);
+  REQUIRE(empty.size() == 24);
+
+  math::Array<bool> flags(2);
+  flags[1] = true;
+  REQUIRE(flags.view()[1]);
+  STATIC_REQUIRE_FALSE(HasTemporaryView<math::Array<int>>);
+  STATIC_REQUIRE(
+      std::is_same_v<decltype(std::as_const(values).view()[0]), const int &>);
 }
 
 TEST_CASE("Array views preserve ownership and constness", "[math][array]") {
@@ -67,7 +84,7 @@ TEST_CASE("Array views preserve ownership and constness", "[math][array]") {
   REQUIRE(moved[1] == 20.0);
   REQUIRE(original[1] == 2.0);
 
-  math::Array<int, math::DynExtent> dynamic(2);
+  math::Array<int> dynamic(2);
   dynamic[0] = 5;
   auto dynamic_copy = dynamic;
   dynamic_copy.view()[0] = 6;
@@ -81,31 +98,17 @@ TEST_CASE("Array views preserve ownership and constness", "[math][array]") {
   STATIC_REQUIRE_FALSE(HasTemporaryView<const math::Vec3>);
 }
 
-TEST_CASE("Array extents reject invalid allocation sizes", "[math][array]") {
-  using Dynamic = math::Array<double, math::DynExtent, math::DynExtent>;
-  REQUIRE_THROWS_AS((Dynamic(-1, 3)), std::invalid_argument);
-  REQUIRE_THROWS_AS((Dynamic(std::numeric_limits<std::size_t>::max(), 2)),
-                    std::length_error);
-
-  using Empty = math::Array<double, math::DynExtent, math::DynExtent, 0>;
-  Empty empty(std::numeric_limits<std::size_t>::max(), 2);
-  REQUIRE(empty.size() == 0);
+TEST_CASE("Arrays reject overflowing byte counts", "[math][array]") {
+  REQUIRE_THROWS_AS(
+      (math::Array<double>(std::numeric_limits<std::size_t>::max())),
+      std::length_error);
 }
 
-TEST_CASE("Arrays work as aggregate expression values", "[math][array][expr]") {
+TEST_CASE("Renderer vectors work as expression values", "[math][small][expr]") {
   math::Param<math::Vec3> position{math::Vec3{{1.0, 2.0, 3.0}}};
   auto x = math::apply([](math::Vec3 p) { return p[0]; }, position);
   REQUIRE(x.evaluate() == 1.0);
 
   position = math::Vec3{{4.0, 5.0, 6.0}};
   REQUIRE(x.evaluate() == 4.0);
-
-  using Dynamic = math::Array<double, math::DynExtent>;
-  math::Param<Dynamic> values{Dynamic(2)};
-  auto first = math::apply([](const Dynamic &a) { return a[0]; }, values);
-  REQUIRE(first.evaluate() == 0.0);
-  Dynamic replacement(2);
-  replacement[0] = 8.0;
-  values = replacement;
-  REQUIRE(first.evaluate() == 8.0);
 }
