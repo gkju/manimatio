@@ -81,6 +81,9 @@ template <typename T> class Param : public Expr<T> {
 public:
   Param(T value = T{}) : Param(make(value)) {}
 
+  void track(const Expr<T> &expr) { val->track(expr.get_node()); }
+  void untrack() { val->untrack(); }
+
   Param &operator=(T value) {
     val->set(value);
     return *this;

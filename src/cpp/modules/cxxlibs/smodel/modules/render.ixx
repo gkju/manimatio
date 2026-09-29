@@ -13,8 +13,14 @@ module;
 
 export module smodel:render;
 
+export import math;
 import :obj;
 
 export namespace smodel {
-using render_desc_t = std::variant<>;
+struct SdfRenderDesc {
+  math::Expr<double> expr;
 };
+
+using render_desc_t = std::variant<SdfRenderDesc>;
+
+}; // namespace smodel

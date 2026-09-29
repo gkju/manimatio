@@ -1,10 +1,12 @@
 module;
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <concepts>
 #include <functional>
 #include <memory>
+#include <random>
 #include <stduuid/uuid.h>
 #include <tuple>
 #include <type_traits>

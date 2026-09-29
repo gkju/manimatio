@@ -1,27 +1,25 @@
 module;
 
-#include <algorithm>
-#include <cmath>
-#include <concepts>
-#include <functional>
-#include <memory>
 #include <stduuid/uuid.h>
-#include <tuple>
-#include <type_traits>
-#include <utility>
-#include <vector>
 
 export module smodel:sobj;
 
-import :obj;
-
-namespace impl {
-class SObj {
-  uuids::uuid id;
-  ;
-};
-} // namespace impl
+import :util;
 
 export namespace smodel {
-using SObj = Obj<impl::SObj>;
+class SObj {
+  uuids::uuid id;
+
+public:
+  SObj() : id(generate_uuid()) {}
+  SObj(const SObj &) = delete;
+  SObj(SObj &&) = delete;
+  SObj &operator=(const SObj &) = delete;
+  SObj &operator=(SObj &&) = delete;
+  virtual ~SObj() = 0;
+
+  const uuids::uuid &get_id() const { return id; }
 };
+
+inline SObj::~SObj() = default;
+}; // namespace smodel

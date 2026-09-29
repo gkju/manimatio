@@ -48,9 +48,72 @@ public:
 };
 
 // You may think of it as a uniform from OpenGL
+// one significant feature manimatio adds is that you can redefine params to
+// track expressions on the fly
 template <typename T> class ParamNode : public ValueNode<T> {
+  std::shared_ptr<ComputationNode<T>> tracked_;
+
+  void detach() noexcept {
+    if (tracked_)
+      tracked_->remove_dependent(this);
+  }
+
 public:
-  explicit ParamNode(T value) : ValueNode<T>(value) {}
+  explicit ParamNode(T value) : ValueNode<T>(std::move(value)) {}
+
+  ~ParamNode() override { detach(); }
+
+  T compute() const override {
+    if (tracked_)
+      return tracked_->evaluate();
+
+    return ValueNode<T>::compute();
+  }
+
+  void track(std::shared_ptr<ComputationNode<T>> next) {
+    if (!next)
+      throw std::invalid_argument("ParamNode::track(null)");
+
+    if (tracked_ == next)
+      return;
+
+    // TODO: reject if next transitively contains `this`/cycle detection
+    detach();
+
+    tracked_ = std::move(next);
+    tracked_->add_dependent(this);
+
+    this->mark_dirty();
+  }
+
+  bool untrack() {
+    if (!tracked_)
+      return false;
+
+    detach();
+    tracked_.reset();
+    this->mark_dirty();
+    return true;
+  }
+
+  void set(T value) {
+    detach();
+    tracked_.reset();
+
+    ValueNode<T>::set(std::move(value));
+  }
+
+  T get() const { return this->evaluate(); }
+
+  bool is_tracking() const noexcept { return static_cast<bool>(tracked_); }
+
+  std::vector<std::shared_ptr<const GraphNode>> get_children() const override {
+    if (!tracked_)
+      return {};
+
+    return {tracked_};
+  }
+
   NodeType get_node_type() const override { return NodeType::Param; }
 };
 
