@@ -5,6 +5,9 @@ export import :expression;
 export import :exprops;
 export import :array;
 export import :tensor;
+export import :tensor_traits;
+export import :tensor_ops;
+export import :tensor_exprops;
 export import :vec;
 export import :matrix;
 export namespace math {} // namespace math

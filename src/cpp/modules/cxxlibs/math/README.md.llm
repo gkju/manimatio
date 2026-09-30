@@ -1,7 +1,7 @@
 # Math storage and values
 
-`import math;` exports the following types. Arithmetic operators and broadcasting
-for these types are intentionally not implemented yet.
+`import math;` exports storage types, broadcasted elementwise operations,
+matrix products, contractions, and their expression adapters.
 
 - `Array<T>` is a flat, exclusively owned allocation with a runtime element
   count. It has linear indexing and `std::span` views, but no shape or strides.
@@ -33,6 +33,10 @@ math::Tensor<int, 2, 3> fixed{{1, 2, 3, 4, 5, 6}}; // row-major
 
 Default construction zero-initializes elements. Dynamic extents default to zero;
 a rank-zero tensor contains one scalar, accessed with `tensor[]`.
+Both `Tensor<T>` and `MutableTensor<T>` implicitly convert to a copy of that
+scalar, including in scalar comparisons and boolean conditions. Higher-rank
+tensors do not convert to scalars. `Expr` and `Param` never implicitly evaluate
+to a scalar; use `evaluate()` or `get()` first.
 
 ## Transposes and permutations
 
@@ -85,6 +89,230 @@ Store immutable tensors in expression nodes. Assign a finished snapshot to a
 `Param` to invalidate dependents once; editing a separate working value does not
 alter parameters, cached results, or previously evaluated snapshots. Callbacks
 used by `math::apply` must depend only on their declared graph inputs.
+Both `p = value` and `p.set(value)` update the existing parameter node; they do
+not replace the node or disconnect its dependents.
+
+## Broadcasting and elementwise operations
+
+`+`, `-`, `*`, `/`, and unary negation operate elementwise. Binary operations
+align trailing axes; corresponding extents must match or one must be `1`.
+Missing leading axes behave as singleton axes. Scalars broadcast to any shape.
+An extent of `1` can also broadcast to `0`, producing an empty result.
+This applies to `Vec` and `Matrix` too: `matrix * vector` scales columns and
+`matrix * matrix` multiplies corresponding entries. Use `matmul` for a linear
+image or matrix composition.
+
+```cpp
+auto column = math::tensor<float>({{1}, {2}}); // Tensor<float, 2, 1>
+auto row = math::tensor<float>({10, 20, 30});  // Tensor<float, 3>
+auto sum = column + row;                     // Tensor<float, 2, 3>
+auto wave = math::sin(sum * 0.1f);
+auto repeated = math::broadcast_to<4, 2, 3>(sum);
+auto dynamic = math::broadcast_to<math::DynExtent, 2, 3>(sum, 8);
+```
+
+`broadcast_to` accepts either template extents plus values for the dynamic
+dimensions, or one `std::extents` shape. Both forms use the same implementation
+and preserve static dimensions in the result type:
+
+```cpp
+auto a = row.broadcast_to<4, 3>();
+auto b = row.broadcast_to(std::extents<std::size_t, 4, 3>{});
+// Both are Tensor<float, 4, 3> and share row's storage.
+
+std::extents<int, math::DynExtent, 3> target{4};
+auto c = math::broadcast_to(row, target); // Tensor<float, DynExtent, 3>
+```
+
+The free-function forms also accept tensor expressions. They capture the target
+shape by value without evaluating the source; source compatibility is checked
+whenever the expression evaluates after an update.
+
+Immutable broadcast views share their source allocation. Their mapping keeps
+`logical_shape_` separate from `physical_strides_`: the shape bounds valid indices
+along each axis, while a stride is the buffer distance, in elements, for one
+step along that logical axis. The physical offset is the sum of each index times
+its stride. Broadcasting changes the logical shape and sets expanded axes to
+zero stride, so their indices reuse the same stored elements.
+
+For example, broadcasting a `[1, 3]` tensor to `[4, 3]` gives logical shape
+`[4, 3]` and physical strides `[0, 1]`. Index `[row, column]` then maps to
+`row * 0 + column * 1`: twelve logical elements share three stored elements.
+Transposing that view swaps the shape to `[3, 4]` and the strides to `[1, 0]`
+without moving the buffer.
+
+`size()` returns the cached logical element count, which can exceed the
+allocation size.
+`storage_size()` counts allocated elements and bounds flat access through
+`view().data_handle()`; flat storage order need not match logical axis order.
+`view()` returns a const-element `mdspan` with the `math::tensor_layout` policy,
+which supports zero strides and requires complete coverage of its physical
+span. Construction validates this once and rejects gaps with
+`std::invalid_argument`, including when converting from `std::layout_stride`.
+Its mapping exposes both `stride(axis)` and `strides()`. Code consuming views
+should use their actual mapping rather than
+assume `std::layout_stride` or unique elements. `is_unique()` means distinct
+logical indices reach distinct physical offsets. With complete coverage, this
+is exactly when the logical element count equals the cached physical span.
+`is_exhaustive()` means every offset in `[0, required_span_size())` is reachable,
+even if some are reached more than once. Both `is_exhaustive()` and
+`is_always_exhaustive()` return `true`. The broadcast example is exhaustive but
+not unique. Coverage refers to the required span, not the entire allocation:
+an empty broadcast can retain its source buffer while having a zero span.
+Transposes and permutations preserve broadcast mappings.
+`to_mutable()` and `updated()` materialize every logical
+element into independent row-major storage before permitting writes.
+Already dense row-major inputs use a bulk copy.
+
+Elementwise functions include `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+`atan2`, `exp`, `log`, `sqrt`, `abs`, `pow`, `min`, and `max`. Element types follow
+C++ scalar arithmetic/function return types, including integer division and the
+promotion of integer inputs to floating point for functions such as `sqrt`.
+`min` and `max` use the common element type of their operands.
+
+`astype<T>(value)` explicitly converts each element using `static_cast<T>`,
+preserving the logical shape. It returns an owning tensor, or a compact value
+for `Vec`/`Matrix` inputs. Reactive inputs return a reactive cast. There is no
+implicit conversion between tensors of different element types.
+
+```cpp
+math::Param<math::Tensor<float, 2>> p{math::tensor<float>({2, 4})};
+auto promoted = p * 0.5;                  // Expr<Tensor<double, 2>>
+auto converted = math::astype<float>(promoted); // Expr<Tensor<float, 2>>
+p = math::astype<float>(p.get() * 0.5);   // update the existing node
+```
+
+Parameter compound assignments require the result to convert back to their
+value type. For example, adding two `Tensor<short, ...>` values produces an
+`int` tensor: use `p = astype<short>(p.get() + value)` to narrow explicitly.
+
+## Products and generic readers
+
+`matmul(a, b)` supports matrix multiplication, matrix-vector and vector-matrix
+products, and vector dot products. Higher-rank inputs treat their last two axes
+as matrices and broadcast the leading batch axes. For example,
+`[2, 1, 3, 4]` times `[1, 5, 4, 6]` produces `[2, 5, 3, 6]`.
+The contracted dimensions must match exactly; scalar inputs are not accepted.
+
+```cpp
+math::Matrix<float, 2, 2> matrix{{1, 2, 3, 4}};
+math::Vec<float, 2> vector{{5, 6}};
+auto image = math::matmul(matrix, vector); // Vec<float, 2>
+auto dot = math::matmul(vector, vector);  // float
+
+auto result = math::contract<math::axes<1, 2>, math::axes<0, 1>>(a, b);
+```
+
+Rank-two `Tensor`, `MutableTensor`, and `Matrix` values also act as linear maps
+through call syntax. Their `Expr` and `Param` forms support the same calls:
+
+```cpp
+auto image = matrix(vector); // matmul(matrix, vector)
+auto composed = a(b);        // matmul(a, b): apply b first, then a
+auto nested = a(b(vector));  // successive linear maps
+```
+
+Calls accept rank-one or rank-two readers and their expressions. They forward
+to `matmul`, preserving element promotion, shape checks, and eager/reactive
+behavior; a reactive call snapshots raw mutable values and borrowed readers.
+Scalars, vectors, and tensors above rank two are not callable. Use `matmul`
+directly for batched products or when the left operand is a foreign reader.
+Indexing remains `value[i, j]`, and `*` remains elementwise.
+
+`contract` sums over the paired compile-time axis lists. Its output keeps the
+uncontracted axes of the left input followed by those of the right input, in
+their original order. Empty axis lists give an outer product. Contracting every
+axis returns a scalar. Empty sums return zero. Repeated, out-of-range, or unequal
+axis lists are invalid.
+
+These kernels accept `TensorLike` inputs: a compile-time `rank()`, integral
+`extent(axis)`, and const multidimensional `operator[]`. They require neither
+contiguous storage nor a buffer/stride interface. `std::mdspan` and custom
+computed readers work directly. A `Shape` or `extents_type` alias preserves
+static extent information; readers without either use dynamic extents.
+The extents' index type and the return type of `rank()` need not be `size_t`.
+Readers whose indexing returns a borrowing proxy must declare the owning
+`value_type` (preferred) or `element_type`, as `std::mdspan` does. Snapshots
+convert proxies to that type before storing them. For readers returning values
+or references directly, the element type can be inferred from indexing.
+
+Owning math values, tensor expressions, and immutable `Tensor::view()` find
+operators and named functions through argument-dependent lookup: `sin(t * t)`
+works directly without `.view()` or a using-directive. Plain `std::mdspan` values,
+including views from `MutableTensor`, `Vec`, and `Matrix`, use only
+standard-library types:
+bring the desired operators into scope, such as `using math::operator+;`.
+Named calls such as `math::sin(view)` and `math::matmul(a, b)` work directly.
+
+Operations on compact `Vec`/`Matrix` operands retain compact results of rank one
+or two. Mixing in a tensor or generic reader produces an owning `Tensor`;
+full contractions always return scalars. Static dimensions are preserved when
+determinable. Invalid static shapes fail compilation, dynamic mismatches throw
+`std::invalid_argument`, and size overflow throws `std::length_error`.
+
+## Factories and reactive tensors
+
+The `tensor<T>` factory infers every static dimension of a C++ array of any rank.
+Untyped nested braces also work for vectors and matrices; these deduction
+overloads share the same generic array implementation. Literal-only inputs
+produce eager immutable tensors. Any `Param` or `Expr` entry promotes the entire
+construction to a tensor-valued expression.
+Eager arrays are copied with a loop; their element count does not grow the
+factory's template argument pack. Reactive arrays still expand entries into
+individual graph dependencies.
+Typed-array and explicit-shape entries are converted to the requested element
+type, with reactive conversions remaining in the graph. Bare braces deduce
+homogeneous numeric source types before conversion; heterogeneous numeric
+braces still follow C++ list-initialization rules. Use the explicit-shape form
+when mixing runtime numeric types that would otherwise narrow.
+
+```cpp
+math::Param<float> t{0.f};
+auto a = math::tensor<float>({{t, 0}, {1, 0}});
+// Expr<Tensor<float, 2, 2>>
+auto wave = sin(a * a); // Direct expression operations; no view needed.
+auto result = math::matmul(a, a) + math::sin(a) * t;
+t = 2.f;
+auto snapshot = result.evaluate();
+
+int values[2][1][2]{{{1, 2}}, {{3, 4}}};
+auto literal_volume = math::tensor<float>(values); // Tensor<float, 2, 1, 2>
+
+// A typed array supplies the rank for deeper mixed parameter/literal braces.
+using Entries = math::Expr<float>[2][1][2];
+auto reactive_volume = math::tensor<float>(Entries{{{t, 1}}, {{2, t}}});
+// Expr<Tensor<float, 2, 1, 2>>
+
+// Runtime extents or empty shapes use an explicit std::extents and row-major
+// entries. The entry count must equal the logical element count.
+auto volume = math::tensor<float>(
+    std::extents<std::size_t, 2, 1, 2>{}, t, 1, 2, 3);
+```
+
+Operations evaluate eagerly for plain operands and return an `Expr` when an
+operand is reactive. Parameters are never evaluated during factory construction.
+Updates invalidate dependent results; cached immutable snapshots remain valid.
+Raw mutable values and borrowed readers passed to lazy operations are copied
+into immutable constants, so later external edits do not silently alter the
+graph. As with `apply`, expression values themselves must obey their ownership
+and dependency contracts; a `Param` holding a borrowed view still requires its
+backing storage to remain alive.
+
+Tensor expression operations currently use `FuncNode` and report `OpaqueFunc`.
+They do not yet carry intrinsic operation identities for a compiler backend.
+
+## Implementation conventions
+
+Keep tensor data members first so ownership and layout are visible before the
+API. Use short plain `//` comments for helper contracts, shape rules, ownership,
+and surprising cases; closely related overloads can share a comment.
+
+`math_tensor_traits.ixx` defines the small `TensorLike` reader protocol, which
+core expressions can use without depending on the tensor kernels.
+`math_tensor_ops.ixx` contains shape inference and eager CPU evaluation;
+`math_tensor_exprops.ixx` connects those operations to graph dependencies.
+Keep axis ordering, static versus runtime checks, and storage aliasing explicit
+so future CUDA C++/JIT lowering can preserve the same semantics.
 
 ## Future JIT/CUDA boundary
 

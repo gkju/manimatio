@@ -24,9 +24,9 @@ std::size_t pixel_count(std::uint32_t width, std::uint32_t height) {
 TEST_CASE("Typst layout exposes physical measurements", "[gfx][typst]") {
   auto layout_result = gfx::typst(fixed_page_typst()).layout();
 
-  REQUIRE(gfx::is_ok(layout_result));
+  REQUIRE(layout_result.has_value());
 
-  const auto &layout = gfx::value(layout_result);
+  const auto &layout = layout_result.value();
   REQUIRE_FALSE(layout.svg().empty());
 
   const auto &metrics = layout.metrics();
@@ -44,40 +44,41 @@ TEST_CASE("Typst layout exposes physical measurements", "[gfx][typst]") {
   REQUIRE(metrics.dpi_for_fit_px(1200.0, 900.0) == Catch::Approx(600.0));
 }
 
-TEST_CASE("Typst layout renders reusable RGBA and SDF buffers", "[gfx][typst]") {
+TEST_CASE("Typst layout renders reusable RGBA and SDF buffers",
+          "[gfx][typst]") {
   auto layout_result = gfx::typst(fixed_page_typst()).layout();
-  REQUIRE(gfx::is_ok(layout_result));
+  REQUIRE(layout_result.has_value());
 
-  const auto &layout = gfx::value(layout_result);
+  const auto &layout = layout_result.value();
 
   auto rgba_result = layout.rgba(96.0f);
-  REQUIRE(gfx::is_ok(rgba_result));
+  REQUIRE(rgba_result.has_value());
 
-  const auto &rgba = gfx::value(rgba_result);
+  const auto &rgba = rgba_result.value();
   REQUIRE(rgba.width == 192);
   REQUIRE(rgba.height == 96);
   REQUIRE(rgba.data.size() == pixel_count(rgba.width, rgba.height) * 4);
 
   auto alpha_sdf_result = rgba.alpha_sdf();
-  REQUIRE(gfx::is_ok(alpha_sdf_result));
+  REQUIRE(alpha_sdf_result.has_value());
 
-  const auto &alpha_sdf = gfx::value(alpha_sdf_result);
+  const auto &alpha_sdf = alpha_sdf_result.value();
   REQUIRE(alpha_sdf.width == rgba.width);
   REQUIRE(alpha_sdf.height == rgba.height);
   REQUIRE(alpha_sdf.data.size() == pixel_count(rgba.width, rgba.height));
 
   auto rgba_sdf8_result = rgba.rgba_sdf8(16.0f);
-  REQUIRE(gfx::is_ok(rgba_sdf8_result));
+  REQUIRE(rgba_sdf8_result.has_value());
 
-  const auto &rgba_sdf8 = gfx::value(rgba_sdf8_result);
+  const auto &rgba_sdf8 = rgba_sdf8_result.value();
   REQUIRE(rgba_sdf8.width == rgba.width);
   REQUIRE(rgba_sdf8.height == rgba.height);
   REQUIRE(rgba_sdf8.data.size() == pixel_count(rgba.width, rgba.height) * 4);
 
   auto rgba_sdf_f32_result = rgba.rgba_sdf_f32();
-  REQUIRE(gfx::is_ok(rgba_sdf_f32_result));
+  REQUIRE(rgba_sdf_f32_result.has_value());
 
-  const auto &rgba_sdf_f32 = gfx::value(rgba_sdf_f32_result);
+  const auto &rgba_sdf_f32 = rgba_sdf_f32_result.value();
   REQUIRE(rgba_sdf_f32.width == rgba.width);
   REQUIRE(rgba_sdf_f32.height == rgba.height);
   REQUIRE(rgba_sdf_f32.data.size() == pixel_count(rgba.width, rgba.height) * 4);
@@ -86,11 +87,11 @@ TEST_CASE("Typst layout renders reusable RGBA and SDF buffers", "[gfx][typst]") 
 TEST_CASE("Typst errors are surfaced as ADT errors", "[gfx][typst]") {
   auto layout = gfx::typst("#let =").layout();
 
-  REQUIRE(gfx::is_error(layout));
-  REQUIRE(gfx::error(layout).stage == gfx::TypstErrorStage::Compile);
-  REQUIRE_FALSE(gfx::error(layout).message.empty());
+  REQUIRE_FALSE(layout.has_value());
+  REQUIRE(layout.error().stage == gfx::TypstErrorStage::Compile);
+  REQUIRE_FALSE(layout.error().message.empty());
 
-  auto invalid_dpi = gfx::value(gfx::typst(fixed_page_typst()).layout()).rgba(0.0f);
-  REQUIRE(gfx::is_error(invalid_dpi));
-  REQUIRE(gfx::error(invalid_dpi).stage == gfx::TypstErrorStage::InvalidInput);
+  auto invalid_dpi = gfx::typst(fixed_page_typst()).layout().value().rgba(0.0f);
+  REQUIRE_FALSE(invalid_dpi.has_value());
+  REQUIRE(invalid_dpi.error().stage == gfx::TypstErrorStage::InvalidInput);
 }

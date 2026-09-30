@@ -24,48 +24,6 @@ struct TypstError {
 
 template <typename T> using Result = std::expected<T, TypstError>;
 
-template <typename T> [[nodiscard]] bool is_ok(const Result<T> &result) {
-  return result.has_value();
-}
-
-template <typename T> [[nodiscard]] bool is_error(const Result<T> &result) {
-  return !result.has_value();
-}
-
-template <typename T> [[nodiscard]] T &value(Result<T> &result) {
-  return result.value();
-}
-
-template <typename T> [[nodiscard]] const T &value(const Result<T> &result) {
-  return result.value();
-}
-
-template <typename T> [[nodiscard]] TypstError &error(Result<T> &result) {
-  return result.error();
-}
-
-template <typename T>
-[[nodiscard]] const TypstError &error(const Result<T> &result) {
-  return result.error();
-}
-
-template <typename T> [[nodiscard]] T *value_if(Result<T> &result) {
-  return result.has_value() ? &*result : nullptr;
-}
-
-template <typename T> [[nodiscard]] const T *value_if(const Result<T> &result) {
-  return result.has_value() ? &*result : nullptr;
-}
-
-template <typename T> [[nodiscard]] TypstError *error_if(Result<T> &result) {
-  return result.has_value() ? nullptr : &result.error();
-}
-
-template <typename T>
-[[nodiscard]] const TypstError *error_if(const Result<T> &result) {
-  return result.has_value() ? nullptr : &result.error();
-}
-
 struct PixelSize {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
@@ -199,9 +157,8 @@ struct RgbaImage {
           TypstError{TypstErrorStage::Sdf, std::move(raw_error)});
     }
 
-    return RgbaFieldF32{
-        raw.width, raw.height,
-        std::vector<float>(raw.data.begin(), raw.data.end())};
+    return RgbaFieldF32{raw.width, raw.height,
+                        std::vector<float>(raw.data.begin(), raw.data.end())};
   }
 
 private:
@@ -244,27 +201,27 @@ public:
 
   [[nodiscard]] Result<ScalarField> alpha_sdf(float dpi) const {
     auto image = rgba(dpi);
-    if (const auto *err = error_if(image)) {
-      return std::unexpected(*err);
+    if (!image) {
+      return std::unexpected(image.error());
     }
-    return value(image).alpha_sdf();
+    return image->alpha_sdf();
   }
 
   [[nodiscard]] Result<RgbaImage> rgba_sdf8(float dpi,
                                             float spread = 16.0f) const {
     auto image = rgba(dpi);
-    if (const auto *err = error_if(image)) {
-      return std::unexpected(*err);
+    if (!image) {
+      return std::unexpected(image.error());
     }
-    return value(image).rgba_sdf8(spread);
+    return image->rgba_sdf8(spread);
   }
 
   [[nodiscard]] Result<RgbaFieldF32> rgba_sdf_f32(float dpi) const {
     auto image = rgba(dpi);
-    if (const auto *err = error_if(image)) {
-      return std::unexpected(*err);
+    if (!image) {
+      return std::unexpected(image.error());
     }
-    return value(image).rgba_sdf_f32();
+    return image->rgba_sdf_f32();
   }
 };
 
@@ -306,40 +263,39 @@ public:
 
     return TypstLayout(
         static_cast<std::string>(raw.svg),
-        TypstMetrics{raw.width_pt, raw.height_pt, raw.width_in,
-                     raw.height_in});
+        TypstMetrics{raw.width_pt, raw.height_pt, raw.width_in, raw.height_in});
   }
 
   [[nodiscard]] Result<RgbaImage> rgba() const {
     auto laid_out = layout();
-    if (const auto *err = error_if(laid_out)) {
-      return std::unexpected(*err);
+    if (!laid_out) {
+      return std::unexpected(laid_out.error());
     }
-    return value(laid_out).rgba(dpi_);
+    return laid_out->rgba(dpi_);
   }
 
   [[nodiscard]] Result<ScalarField> alpha_sdf() const {
     auto laid_out = layout();
-    if (const auto *err = error_if(laid_out)) {
-      return std::unexpected(*err);
+    if (!laid_out) {
+      return std::unexpected(laid_out.error());
     }
-    return value(laid_out).alpha_sdf(dpi_);
+    return laid_out->alpha_sdf(dpi_);
   }
 
   [[nodiscard]] Result<RgbaImage> rgba_sdf8() const {
     auto laid_out = layout();
-    if (const auto *err = error_if(laid_out)) {
-      return std::unexpected(*err);
+    if (!laid_out) {
+      return std::unexpected(laid_out.error());
     }
-    return value(laid_out).rgba_sdf8(dpi_, spread_);
+    return laid_out->rgba_sdf8(dpi_, spread_);
   }
 
   [[nodiscard]] Result<RgbaFieldF32> rgba_sdf_f32() const {
     auto laid_out = layout();
-    if (const auto *err = error_if(laid_out)) {
-      return std::unexpected(*err);
+    if (!laid_out) {
+      return std::unexpected(laid_out.error());
     }
-    return value(laid_out).rgba_sdf_f32(dpi_);
+    return laid_out->rgba_sdf_f32(dpi_);
   }
 };
 
