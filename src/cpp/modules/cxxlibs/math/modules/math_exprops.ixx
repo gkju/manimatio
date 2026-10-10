@@ -11,6 +11,8 @@ import :ast;
 import :nodes;
 import :expression;
 import :tensor_traits;
+import :tensor_ops;
+import :intrinsics;
 
 export namespace math {
 
@@ -32,106 +34,161 @@ template <IsExpr T> struct extract_value_type<T> {
 
 template <typename T> using expr_value_t = typename extract_value_type<T>::type;
 
-// Reuse existing nodes and turn plain arguments into constant nodes.
-template <typename T> auto get_node_from(const T &v) {
+// Handles retain their node identity; constants own a copy of plain values.
+template <typename T> auto get_node_from(const T &value) {
   if constexpr (IsExpr<T>) {
-    return v.get_node();
+    return value.get_node();
   } else {
-    return std::make_shared<ConstantNode<expr_value_t<T>>>(v);
+    return std::make_shared<ConstantNode<expr_value_t<T>>>(value);
   }
 }
 
 // Record a host callable and its dependencies without evaluating them.
 // FuncNode is opaque to graph compilers; lowering needs a known operation.
-template <typename F, typename... Args> auto apply(F &&f, const Args &...args) {
-  using R = std::invoke_result_t<F, expr_value_t<Args>...>;
-  auto child_tuple = std::make_tuple(get_node_from(args)...);
+template <typename F, typename... Args>
+auto apply(F &&function, const Args &...args) {
+  using R =
+      std::invoke_result_t<const std::decay_t<F> &, expr_value_t<Args>...>;
+  auto input_nodes = std::make_tuple(get_node_from(args)...);
 
   auto node =
       std::make_shared<FuncNode<R, std::decay_t<F>, expr_value_t<Args>...>>(
-          std::forward<F>(f), std::move(child_tuple));
+          std::forward<F>(function), std::move(input_nodes));
 
   return Expr<R>(node);
 }
 
+} // namespace math
+
+namespace math::detail {
+// Views and other readers need an owning Tensor copy when captured.
 template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> sin(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Sin, e);
+concept NeedsTensorCopy =
+    TensorLike<T> && !IsExpr<T> && !is_tensor<std::remove_cvref_t<T>> &&
+    !is_inline<std::remove_cvref_t<T>>;
+
+// Arrays need an explicit std::string or tensor(...) to own their contents.
+template <typename T>
+concept CapturableOperand =
+    NeedsTensorCopy<T> || std::copy_constructible<std::remove_cvref_t<T>>;
+
+// Expr/Param keep their nodes; plain readers are copied into a Tensor.
+template <CapturableOperand T> auto capture_operand(const T &value) {
+  if constexpr (NeedsTensorCopy<T>) {
+    return generate_tensor_result<element_t<T>, ResultKind::Tensor>(
+        read_shape(value), [&](const auto &index) {
+          return static_cast<element_t<T>>(indexed(value, index));
+        });
+  } else {
+    return value;
+  }
 }
 template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> cos(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Cos, e);
-}
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> tan(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Tan, e);
-}
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> atan2(const Expr<T> &a, const Expr<T> &b) {
-  return make_binary_builtin<T>(IntrinsicOpType::Atan2, a, b);
+using intrinsic_value_t =
+    expr_value_t<decltype(capture_operand(std::declval<const T &>()))>;
+} // namespace math::detail
+
+export namespace math {
+// Store attributes with the evaluator so describe() can inspect them later.
+template <IntrinsicOpType Op, typename R, typename... A,
+          detail::CapturableOperand... V>
+  requires std::same_as<std::tuple<A...>,
+                        std::tuple<detail::intrinsic_value_t<V>...>>
+Expr<R> make_intrinsic(Intrinsic<Op, R(A...)> implementation,
+                       const V &...values) {
+  return Expr<R>(std::make_shared<IntrinsicNode<Op, R, A...>>(
+      std::move(implementation),
+      get_node_from(detail::capture_operand(values))...));
 }
 
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> pow(const Expr<T> &a, const Expr<T> &b) {
-  return make_binary_builtin<T>(IntrinsicOpType::Pow, a, b);
+// An explicit result permits declaring custom signatures without a CPU default.
+template <IntrinsicOpType Op, typename R, detail::CapturableOperand... V>
+  requires(!std::is_void_v<R> &&
+           std::default_initializable<
+               Intrinsic<Op, R(detail::intrinsic_value_t<V>...)>>)
+Expr<R> make_intrinsic(const V &...values) {
+  return make_intrinsic(Intrinsic<Op, R(detail::intrinsic_value_t<V>...)>{},
+                        values...);
 }
 
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> min(const Expr<T> &a, const Expr<T> &b) {
-  return make_binary_builtin<T>(IntrinsicOpType::Min, a, b);
+// Attribute-bearing implementations must be supplied by the caller.
+template <IntrinsicOpType Op, typename R = void, detail::CapturableOperand... V>
+  requires(std::is_void_v<R> &&
+           std::invocable<detail::default_intrinsic<Op>,
+                          const detail::intrinsic_value_t<V> &...> &&
+           !std::is_void_v<
+               detail::intrinsic_result_t<Op, detail::intrinsic_value_t<V>...>>)
+auto make_intrinsic(const V &...values)
+    -> decltype(make_intrinsic<Op, detail::intrinsic_result_t<
+                                       Op, detail::intrinsic_value_t<V>...>>(
+        values...)) {
+  using Result =
+      detail::intrinsic_result_t<Op, detail::intrinsic_value_t<V>...>;
+  return make_intrinsic<Op, Result>(values...);
 }
 
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> max(const Expr<T> &a, const Expr<T> &b) {
-  return make_binary_builtin<T>(IntrinsicOpType::Max, a, b);
+// Each shorthand differs only in opcode; make_intrinsic owns the constraints
+// and the rules for capturing operands.
+#define MATH_EXPR_UNARY(name, Op)                                              \
+  template <IsExpr A>                                                          \
+  auto name(const A &a) -> decltype(make_intrinsic<IntrinsicOpType::Op>(a)) {  \
+    return make_intrinsic<IntrinsicOpType::Op>(a);                             \
+  }
+#define MATH_EXPR_BINARY(name, Op)                                             \
+  template <typename A, typename B>                                            \
+    requires(IsExpr<A> || IsExpr<B>)                                           \
+  auto name(const A &a, const B &b)                                            \
+      -> decltype(make_intrinsic<IntrinsicOpType::Op>(a, b)) {                 \
+    return make_intrinsic<IntrinsicOpType::Op>(a, b);                          \
+  }
+MATH_EXPR_BINARY(operator+, Add)
+MATH_EXPR_BINARY(operator-, Sub)
+MATH_EXPR_BINARY(operator*, Mul)
+MATH_EXPR_BINARY(operator/, Div)
+MATH_EXPR_UNARY(operator-, Negate)
+MATH_EXPR_UNARY(sin, Sin)
+MATH_EXPR_UNARY(cos, Cos)
+MATH_EXPR_UNARY(tan, Tan)
+MATH_EXPR_UNARY(asin, Asin)
+MATH_EXPR_UNARY(acos, Acos)
+MATH_EXPR_UNARY(atan, Atan)
+MATH_EXPR_UNARY(exp, Exp)
+MATH_EXPR_UNARY(log, Log)
+MATH_EXPR_UNARY(sqrt, Sqrt)
+MATH_EXPR_UNARY(abs, Abs)
+MATH_EXPR_BINARY(atan2, Atan2)
+MATH_EXPR_BINARY(pow, Pow)
+MATH_EXPR_BINARY(min, Min)
+MATH_EXPR_BINARY(max, Max)
+MATH_EXPR_BINARY(matmul, MatMul)
+#undef MATH_EXPR_UNARY
+#undef MATH_EXPR_BINARY
+
+// Match std::min/max's same-type overloads so Expr/Param win lookup.
+template <IsExpr A>
+auto min(const A &a, const A &b)
+    -> decltype(make_intrinsic<IntrinsicOpType::Min>(a, b)) {
+  return make_intrinsic<IntrinsicOpType::Min>(a, b);
+}
+template <IsExpr A>
+auto max(const A &a, const A &b)
+    -> decltype(make_intrinsic<IntrinsicOpType::Max>(a, b)) {
+  return make_intrinsic<IntrinsicOpType::Max>(a, b);
 }
 
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> operator-(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Negate, e);
+// Scalar and tensor casts both record their destination explicitly.
+template <typename R, IsExpr A>
+  requires((!TensorLike<expr_value_t<A>> &&
+            requires(const expr_value_t<A> &a) { static_cast<R>(a); }) ||
+           (TensorLike<expr_value_t<A>> &&
+            requires(const expr_value_t<A> &a) { math::astype<R>(a); }))
+auto astype(const A &a) {
+  if constexpr (TensorLike<expr_value_t<A>>) {
+    using Result =
+        decltype(math::astype<R>(std::declval<const expr_value_t<A> &>()));
+    return make_intrinsic<IntrinsicOpType::Cast, Result>(a);
+  } else {
+    return make_intrinsic<IntrinsicOpType::Cast, R>(a);
+  }
 }
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> asin(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Asin, e);
-}
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> acos(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Acos, e);
-}
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> atan(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Atan, e);
-}
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> exp(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Exp, e);
-}
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> log(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Log, e);
-}
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> sqrt(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Sqrt, e);
-}
-template <typename T>
-  requires(!TensorLike<T>)
-Expr<T> abs(const Expr<T> &e) {
-  return make_unary_builtin<T>(IntrinsicOpType::Abs, e);
-}
-
 } // namespace math

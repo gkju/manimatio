@@ -7,6 +7,7 @@ module;
 #include <cstddef>
 #include <functional>
 #include <mdspan>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -17,119 +18,115 @@ import :tensor;
 import :vec;
 import :matrix;
 
-// Shape inference and CPU evaluation live here; graph construction is in
-// :tensor_exprops so the same value operations can be used without a graph.
+// Shape inference and CPU kernels also serve the intrinsic evaluators.
 export namespace math {
 // Ordered contraction axes; left and right lists are paired by position.
 template <std::size_t... I> using axes = std::index_sequence<I...>;
 } // namespace math
 
 namespace math::detail {
-// Keep declared static extents when available. Other readers use dynamic
-// extents, while scalar operands have rank zero.
-template <typename T> auto operand_shape_type() {
-  using V = std::remove_cvref_t<T>;
-  if constexpr (!TensorLike<V>)
-    return std::type_identity<std::extents<std::size_t>>{};
-  else if constexpr (requires { typename V::Shape; })
-    return std::type_identity<typename V::Shape>{};
-  else if constexpr (requires { typename V::extents_type; })
-    return std::type_identity<typename V::extents_type>{};
-  else
-    return std::type_identity<std::dextents<std::size_t, V::rank()>>{};
-}
-template <typename T>
-using shape_t = typename decltype(operand_shape_type<T>())::type;
-
 // Validate runtime sizes against static metadata before constructing extents.
 template <TensorLike T> auto read_shape(const T &value) {
   std::array<std::size_t, std::remove_cvref_t<T>::rank()> sizes{};
   for (std::size_t axis = 0; axis < sizes.size(); ++axis)
     sizes[axis] = checked_extent(value.extent(axis));
-  using S = shape_t<T>;
+  using Shape = shape_t<T>;
   for (std::size_t axis = 0; axis < sizes.size(); ++axis)
-    if (S::static_extent(axis) != DynExtent &&
-        S::static_extent(axis) != sizes[axis])
+    if (Shape::static_extent(axis) != DynExtent &&
+        Shape::static_extent(axis) != sizes[axis])
       throw std::invalid_argument(
           "Reader extent disagrees with its static shape");
   auto shape = [&]<std::size_t... I>(std::index_sequence<I...>) {
-    return std::extents<std::size_t, S::static_extent(I)...>{sizes};
-  }(std::make_index_sequence<S::rank()>{});
+    return std::extents<std::size_t, Shape::static_extent(I)...>{sizes};
+  }(std::make_index_sequence<Shape::rank()>{});
   element_count(shape);
   return shape;
 }
 
-// Prefer the declared value type: indexing may return a borrowing proxy.
-// Readers returning values or references can omit both aliases.
-template <typename T> auto operand_element_type() {
-  using V = std::remove_cvref_t<T>;
-  if constexpr (!TensorLike<V>)
-    return std::type_identity<V>{};
-  else if constexpr (requires { typename V::value_type; })
-    return std::type_identity<std::remove_cv_t<typename V::value_type>>{};
-  else if constexpr (requires { typename V::element_type; })
-    return std::type_identity<std::remove_cv_t<typename V::element_type>>{};
-  else
-    return std::type_identity<std::remove_cvref_t<decltype(indexed(
-        std::declval<const V &>(), std::array<std::size_t, V::rank()>{}))>>{};
-}
-template <typename T>
-using element_t = typename decltype(operand_element_type<T>())::type;
-
-// Vec and Matrix keep their elements inline instead of sharing a heap buffer.
-template <typename T> inline constexpr bool is_compact = false;
+// Vec and Matrix store their elements in the object itself.
+template <typename T> inline constexpr bool is_inline = false;
 template <typename T, std::size_t N>
-inline constexpr bool is_compact<Vec<T, N>> = true;
+inline constexpr bool is_inline<Vec<T, N>> = true;
 template <typename T, std::size_t R, std::size_t C>
-inline constexpr bool is_compact<Matrix<T, R, C>> = true;
+inline constexpr bool is_inline<Matrix<T, R, C>> = true;
 
 // Immutable tensors can be captured by sharing storage, without a deep copy.
 template <typename T> inline constexpr bool is_tensor = false;
 template <typename T, std::size_t... E>
 inline constexpr bool is_tensor<Tensor<T, E...>> = true;
 
-enum class ResultKind { Scalar, Compact, Tensor };
+enum class ResultKind { Scalar, Inline, Tensor };
 
 // Keep rank 1/2 results inline only for operations on Vec/Matrix and scalars.
 template <typename Shape, typename... T>
-inline constexpr ResultKind elementwise_result =
+inline constexpr ResultKind elementwise_result_kind =
     (Shape::rank() == 1 || Shape::rank() == 2) &&
-            ((is_compact<std::remove_cvref_t<T>> || !TensorLike<T>) && ...)
-        ? ResultKind::Compact
+            ((is_inline<std::remove_cvref_t<T>> || !TensorLike<T>) && ...)
+        ? ResultKind::Inline
         : ResultKind::Tensor;
 
 template <typename Shape, typename... T>
-inline constexpr ResultKind contraction_result =
-    Shape::rank() == 0 ? ResultKind::Scalar : elementwise_result<Shape, T...>;
+inline constexpr ResultKind contraction_result_kind =
+    Shape::rank() == 0 ? ResultKind::Scalar
+                       : elementwise_result_kind<Shape, T...>;
+
+// Determine the return type without instantiating storage or a kernel body.
+template <typename T, typename Shape, ResultKind Kind> struct result_type {
+  using type = void;
+};
+template <typename T, typename Index>
+struct result_type<T, std::extents<Index>, ResultKind::Scalar> {
+  using type = T;
+};
+template <typename T, typename Index, std::size_t... E>
+struct result_type<T, std::extents<Index, E...>, ResultKind::Tensor> {
+  using type = Tensor<T, E...>;
+};
+template <typename T, typename Index, std::size_t N>
+  requires(N != DynExtent)
+struct result_type<T, std::extents<Index, N>, ResultKind::Inline> {
+  using type = Vec<T, N>;
+};
+template <typename T, typename Index, std::size_t Rows, std::size_t Columns>
+  requires(Rows != DynExtent && Columns != DynExtent)
+struct result_type<T, std::extents<Index, Rows, Columns>, ResultKind::Inline> {
+  using type = Matrix<T, Rows, Columns>;
+};
+template <typename T, typename Shape, ResultKind Kind>
+using result_t = typename result_type<T, Shape, Kind>::type;
 
 // Fill a result from logical coordinates. The caller chooses scalar, inline
 // Vec/Matrix or owning Tensor storage explicitly.
 template <typename R, ResultKind Kind, std::size_t... E, typename F>
-auto generate_result(const std::extents<std::size_t, E...> &shape, F &&f) {
+auto generate_tensor_result(const std::extents<std::size_t, E...> &shape,
+                            F &&element_at)
+    -> result_t<R, std::extents<std::size_t, E...>, Kind> {
   using Shape = std::extents<std::size_t, E...>;
   static_assert(Kind != ResultKind::Scalar || Shape::rank() == 0);
-  static_assert(Kind != ResultKind::Compact || Shape::rank() == 1 ||
+  static_assert(Kind != ResultKind::Inline || Shape::rank() == 1 ||
                 Shape::rank() == 2);
   element_count(shape);
   if constexpr (Kind == ResultKind::Scalar) {
-    return static_cast<R>(std::invoke(f, std::array<std::size_t, 0>{}));
+    return static_cast<R>(
+        std::invoke(element_at, std::array<std::size_t, 0>{}));
   } else {
-    auto work = [&] {
-      if constexpr (Kind == ResultKind::Compact && Shape::rank() == 1)
+    auto output = [&] {
+      if constexpr (Kind == ResultKind::Inline && Shape::rank() == 1)
         return Vec<R, Shape::static_extent(0)>{};
-      else if constexpr (Kind == ResultKind::Compact && Shape::rank() == 2)
+      else if constexpr (Kind == ResultKind::Inline && Shape::rank() == 2)
         return Matrix<R, Shape::static_extent(0), Shape::static_extent(1)>{};
       else
         return MutableTensor<R, E...>(shape);
     }();
     // Fresh results are dense and visited in storage order.
-    auto *out = work.view().data_handle();
-    for_each_index(shape,
-                   [&](const auto &index) { *out++ = std::invoke(f, index); });
-    if constexpr (is_compact<decltype(work)>)
-      return work;
+    auto *next_element = output.view().data_handle();
+    for_each_index(shape, [&](const auto &index) {
+      *next_element++ = std::invoke(element_at, index);
+    });
+    if constexpr (is_inline<decltype(output)>)
+      return output;
     else
-      return std::move(work).freeze();
+      return std::move(output).freeze();
   }
 }
 
@@ -173,24 +170,29 @@ template <typename Shape> struct static_shape {
 
 // Align trailing axes; matmul excludes its final two matrix axes first.
 template <typename Shape>
-constexpr std::size_t aligned_extent(const Shape &shape, std::size_t rank,
-                                     std::size_t axis,
-                                     std::size_t excluded = 0) {
-  const auto source_rank = Shape::rank() - std::min(Shape::rank(), excluded);
-  return axis < rank - source_rank ? 1
-                                   : shape.extent(axis - (rank - source_rank));
+constexpr std::size_t
+aligned_extent(const Shape &shape, std::size_t output_rank,
+               std::size_t output_axis, std::size_t excluded_axes = 0) {
+  const auto source_rank =
+      Shape::rank() - std::min(Shape::rank(), excluded_axes);
+  return output_axis < output_rank - source_rank
+             ? 1
+             : shape.extent(output_axis - (output_rank - source_rank));
 }
 
 // Static and runtime inference share alignment, but handle unknown sizes
 // differently through the supplied extent combiner.
-template <typename SA, typename SB, typename Combine>
-constexpr auto broadcast_dimensions(const SA &a, const SB &b, Combine combine) {
-  constexpr auto rank = std::max(SA::rank(), SB::rank());
-  std::array<std::size_t, rank> result{};
-  for (std::size_t axis = 0; axis < rank; ++axis)
-    result[axis] =
-        combine(aligned_extent(a, rank, axis), aligned_extent(b, rank, axis));
-  return result;
+template <typename LeftShape, typename RightShape, typename Combine>
+constexpr auto broadcast_dimensions(const LeftShape &left_shape,
+                                    const RightShape &right_shape,
+                                    Combine combine) {
+  constexpr auto output_rank = std::max(LeftShape::rank(), RightShape::rank());
+  std::array<std::size_t, output_rank> output_sizes{};
+  for (std::size_t axis = 0; axis < output_rank; ++axis)
+    output_sizes[axis] =
+        combine(aligned_extent(left_shape, output_rank, axis),
+                aligned_extent(right_shape, output_rank, axis));
+  return output_sizes;
 }
 
 // Infer the result type's dimensions and reject incompatible static axes.
@@ -210,45 +212,50 @@ template <typename T> auto operand_shape(const T &value) {
 
 // Fill the inferred shape with checked runtime sizes from both operands.
 template <typename A, typename B> auto broadcast_shape(const A &a, const B &b) {
-  using Out = dimensions_shape_t<broadcast_dimensions<A, B>()>;
-  return Out{broadcast_dimensions(operand_shape(a), operand_shape(b),
-                                  broadcast_extent)};
+  using OutputShape = dimensions_shape_t<broadcast_dimensions<A, B>()>;
+  return OutputShape{broadcast_dimensions(operand_shape(a), operand_shape(b),
+                                          broadcast_extent)};
 }
 
 // Map an output coordinate back to an operand; singleton axes use index zero.
 template <typename T, std::size_t Rank>
-decltype(auto) broadcast_read(const T &value,
-                              const std::array<std::size_t, Rank> &out) {
+decltype(auto)
+broadcast_read(const T &value,
+               const std::array<std::size_t, Rank> &output_index) {
   if constexpr (!TensorLike<T>) {
     return (value);
   } else {
-    constexpr auto rank = std::remove_cvref_t<T>::rank();
-    std::array<std::size_t, rank> index{};
-    for (std::size_t axis = 0; axis < rank; ++axis)
-      index[axis] = value.extent(axis) == 1 ? 0 : out[Rank - rank + axis];
-    return indexed(value, index);
+    constexpr auto source_rank = std::remove_cvref_t<T>::rank();
+    std::array<std::size_t, source_rank> source_index{};
+    for (std::size_t axis = 0; axis < source_rank; ++axis)
+      source_index[axis] =
+          value.extent(axis) == 1 ? 0 : output_index[Rank - source_rank + axis];
+    return indexed(value, source_index);
   }
 }
 
 // Apply a scalar callable to logical elements, respecting the reader's strides.
-template <typename F, TensorLike T> auto map_unary(F f, const T &value) {
-  using R = std::remove_cvref_t<std::invoke_result_t<F, element_t<T>>>;
+template <typename F, TensorLike T>
+auto map_unary(F scalar_function, const T &value) {
+  using R = std::remove_cvref_t<std::invoke_result_t<F, const element_t<T> &>>;
   auto shape = read_shape(value);
-  return generate_result<R, elementwise_result<decltype(shape), T>>(
-      shape,
-      [&](const auto &index) { return std::invoke(f, indexed(value, index)); });
+  return generate_tensor_result<R, elementwise_result_kind<decltype(shape), T>>(
+      shape, [&](const auto &index) {
+        return std::invoke(scalar_function, indexed(value, index));
+      });
 }
 
 // Broadcast both inputs, then apply a scalar callable to each pair of values.
 template <typename F, typename A, typename B>
-auto map_binary(F f, const A &a, const B &b) {
-  using R =
-      std::remove_cvref_t<std::invoke_result_t<F, element_t<A>, element_t<B>>>;
-  auto shape = broadcast_shape(a, b);
-  return generate_result<R, elementwise_result<decltype(shape), A, B>>(
+auto map_binary(F scalar_function, const A &left, const B &right) {
+  using R = std::remove_cvref_t<
+      std::invoke_result_t<F, const element_t<A> &, const element_t<B> &>>;
+  auto shape = broadcast_shape(left, right);
+  return generate_tensor_result<R,
+                                elementwise_result_kind<decltype(shape), A, B>>(
       shape, [&](const auto &index) {
-        return std::invoke(f, broadcast_read(a, index),
-                           broadcast_read(b, index));
+        return std::invoke(scalar_function, broadcast_read(left, index),
+                           broadcast_read(right, index));
       });
 }
 
@@ -261,46 +268,110 @@ template <typename A, typename B>
 concept EagerTensorOperands =
     (TensorLike<A> || TensorLike<B>) && TensorOperand<A> && TensorOperand<B>;
 
+// Use the same scalar overloads for plain tensors and Expr/Param, including
+// ADL.
+#define MATH_SCALAR_FUNCTION(name)                                             \
+  using std::name;                                                             \
+  struct scalar_##name {                                                       \
+    template <typename... A>                                                   \
+    auto operator()(const A &...a) const -> decltype(name(a...)) {             \
+      return name(a...);                                                       \
+    }                                                                          \
+  };
+MATH_SCALAR_FUNCTION(sin)
+MATH_SCALAR_FUNCTION(cos)
+MATH_SCALAR_FUNCTION(tan)
+MATH_SCALAR_FUNCTION(asin)
+MATH_SCALAR_FUNCTION(acos)
+MATH_SCALAR_FUNCTION(atan)
+MATH_SCALAR_FUNCTION(atan2)
+MATH_SCALAR_FUNCTION(exp)
+MATH_SCALAR_FUNCTION(log)
+MATH_SCALAR_FUNCTION(sqrt)
+MATH_SCALAR_FUNCTION(abs)
+MATH_SCALAR_FUNCTION(pow)
+#undef MATH_SCALAR_FUNCTION
+
+// Plain values and Expr/Param use the same min/max promotion.
+template <typename A, typename B>
+concept CommonOrdered = requires(const A &a, const B &b) {
+  {
+    std::common_type_t<A, B>(a) < std::common_type_t<A, B>(b)
+  } -> std::convertible_to<bool>;
+};
+struct scalar_min {
+  template <typename A, typename B>
+    requires CommonOrdered<A, B>
+  auto operator()(const A &a, const B &b) const {
+    using R = std::common_type_t<A, B>;
+    return std::min(R(a), R(b));
+  }
+};
+struct scalar_max {
+  template <typename A, typename B>
+    requires CommonOrdered<A, B>
+  auto operator()(const A &a, const B &b) const {
+    using R = std::common_type_t<A, B>;
+    return std::max(R(a), R(b));
+  }
+};
+
 // Let scalar arithmetic determine promotion and the accumulation type.
 template <typename A, typename B>
-using product_t = std::remove_cvref_t<decltype(std::declval<element_t<A>>() *
-                                               std::declval<element_t<B>>())>;
+using product_t =
+    std::remove_cvref_t<decltype(std::declval<const element_t<A> &>() *
+                                 std::declval<const element_t<B> &>())>;
 template <typename A, typename B>
 using sum_product_t =
     std::remove_cvref_t<decltype(std::declval<product_t<A, B>>() +
                                  std::declval<product_t<A, B>>())>;
 
+// Reduction kernels start from a default value and accumulate with +=.
+template <typename A, typename B>
+concept ProductAccumulable =
+    requires { typename sum_product_t<A, B>; } &&
+    std::default_initializable<sum_product_t<A, B>> &&
+    requires(sum_product_t<A, B> &sum, const element_t<A> &a,
+             const element_t<B> &b) { sum += a * b; };
+
 // Dynamic contraction sizes are checked later, when values are available.
-consteval void check_static_contraction(std::size_t a, std::size_t b) {
+constexpr void check_static_contraction(std::size_t a, std::size_t b) {
   if (a != DynExtent && b != DynExtent && a != b)
-    throw "Incompatible static contraction dimensions";
+    throw std::invalid_argument("Incompatible static contraction dimensions");
 }
 
 // Broadcast batch axes and omit the implicit row/column axis of vector inputs.
-template <typename SA, typename SB, typename Combine>
-constexpr auto matmul_dimensions(const SA &a, const SB &b, Combine combine) {
-  constexpr std::size_t ar = SA::rank(), br = SB::rank();
-  constexpr auto ab = ar > 2 ? ar - 2 : 0, bb = br > 2 ? br - 2 : 0;
-  constexpr auto batches = std::max(ab, bb);
-  std::array<std::size_t, batches + (ar != 1) + (br != 1)> sizes{};
-  for (std::size_t i = 0; i < batches; ++i)
-    sizes[i] = combine(aligned_extent(a, batches, i, 2),
-                       aligned_extent(b, batches, i, 2));
-  if constexpr (ar != 1)
-    sizes[batches] = a.extent(ar - 2);
-  if constexpr (br != 1)
-    sizes.back() = b.extent(br - 1);
-  return sizes;
+template <typename LeftShape, typename RightShape, typename Combine>
+constexpr auto matmul_dimensions(const LeftShape &left_shape,
+                                 const RightShape &right_shape,
+                                 Combine combine) {
+  constexpr std::size_t left_rank = LeftShape::rank(),
+                        right_rank = RightShape::rank();
+  constexpr auto left_batch_rank = left_rank > 2 ? left_rank - 2 : 0,
+                 right_batch_rank = right_rank > 2 ? right_rank - 2 : 0;
+  constexpr auto batch_rank = std::max(left_batch_rank, right_batch_rank);
+  std::array<std::size_t, batch_rank + (left_rank != 1) + (right_rank != 1)>
+      output_sizes{};
+  for (std::size_t axis = 0; axis < batch_rank; ++axis)
+    output_sizes[axis] =
+        combine(aligned_extent(left_shape, batch_rank, axis, 2),
+                aligned_extent(right_shape, batch_rank, axis, 2));
+  if constexpr (left_rank != 1)
+    output_sizes[batch_rank] = left_shape.extent(left_rank - 2);
+  if constexpr (right_rank != 1)
+    output_sizes.back() = right_shape.extent(right_rank - 1);
+  return output_sizes;
 }
 
 template <TensorLike A, TensorLike B> consteval auto matmul_dimensions() {
-  using SA = shape_t<A>;
-  using SB = shape_t<B>;
+  using LeftShape = shape_t<A>;
+  using RightShape = shape_t<B>;
   check_static_contraction(
-      SA::static_extent(SA::rank() - 1),
-      SB::static_extent(SB::rank() == 1 ? 0 : SB::rank() - 2));
-  return matmul_dimensions(static_shape<SA>{}, static_shape<SB>{},
-                           static_broadcast_extent);
+      LeftShape::static_extent(LeftShape::rank() - 1),
+      RightShape::static_extent(
+          RightShape::rank() == 1 ? 0 : RightShape::rank() - 2));
+  return matmul_dimensions(static_shape<LeftShape>{},
+                           static_shape<RightShape>{}, static_broadcast_extent);
 }
 
 // Make the axis pack iterable during shape inference and evaluation.
@@ -309,46 +380,127 @@ template <std::size_t... I> struct axis_list<axes<I...>> {
   static constexpr std::array<std::size_t, sizeof...(I)> values{I...};
 };
 
-// Compute free axes once; each output element reuses the same index map.
-template <std::size_t Rank, typename Axes> consteval auto free_axes() {
-  constexpr auto reduced = axis_list<Axes>::values;
-  if constexpr (valid_axes<Rank>(reduced)) {
-    std::array<std::size_t, Rank - reduced.size()> result{};
-    std::size_t next = 0;
-    for (std::size_t axis = 0; axis < Rank; ++axis)
-      if (std::find(reduced.begin(), reduced.end(), axis) == reduced.end())
-        result[next++] = axis;
-    return result;
+// Compute free axes once; output elements reuse the same index map.
+template <std::size_t Rank, std::size_t Count>
+constexpr auto free_axes(std::span<const std::size_t> contracted_axes) {
+  static_assert(Count <= Rank);
+  if (contracted_axes.size() != Count || !valid_axes<Rank>(contracted_axes))
+    throw std::invalid_argument("Invalid contraction axes");
+  std::array<std::size_t, Rank - Count> remaining_axes{};
+  std::size_t free_axis_index = 0;
+  for (std::size_t axis = 0; axis < Rank; ++axis)
+    if (std::find(contracted_axes.begin(), contracted_axes.end(), axis) ==
+        contracted_axes.end())
+      remaining_axes[free_axis_index++] = axis;
+  return remaining_axes;
+}
+
+// Validate axis lists once; repeated evaluations reuse these index maps.
+template <std::size_t LeftRank, std::size_t RightRank, std::size_t Count>
+  requires(Count <= LeftRank && Count <= RightRank)
+struct ContractionAxes {
+  std::array<std::size_t, Count> left_axes;
+  std::array<std::size_t, Count> right_axes;
+  std::array<std::size_t, LeftRank - Count> left_free_axes;
+  std::array<std::size_t, RightRank - Count> right_free_axes;
+
+  constexpr ContractionAxes(std::span<const std::size_t> left,
+                            std::span<const std::size_t> right)
+      : left_free_axes(free_axes<LeftRank, Count>(left)),
+        right_free_axes(free_axes<RightRank, Count>(right)) {
+    std::copy(left.begin(), left.end(), left_axes.begin());
+    std::copy(right.begin(), right.end(), right_axes.begin());
   }
+};
+
+// Free left axes precede free right axes in both static and runtime shapes.
+template <typename LeftShape, typename RightShape, std::size_t Count>
+constexpr auto contraction_dimensions(
+    const LeftShape &left_shape, const RightShape &right_shape,
+    const ContractionAxes<LeftShape::rank(), RightShape::rank(), Count> &axes) {
+  std::array<std::size_t, LeftShape::rank() + RightShape::rank() - 2 * Count>
+      output_sizes{};
+  std::size_t output_axis = 0;
+  for (auto axis : axes.left_free_axes)
+    output_sizes[output_axis++] = left_shape.extent(axis);
+  for (auto axis : axes.right_free_axes)
+    output_sizes[output_axis++] = right_shape.extent(axis);
+  return output_sizes;
 }
 
 // Pair reduction axes by list position; retain free left axes, then free right
 // axes, in their original order.
 template <typename LA, typename RA, TensorLike A, TensorLike B>
 consteval auto contraction_dimensions() {
-  using SA = shape_t<A>;
-  using SB = shape_t<B>;
-  constexpr auto left = axis_list<LA>::values;
-  constexpr auto right = axis_list<RA>::values;
-  static_assert(left.size() == right.size(),
+  using LeftShape = shape_t<A>;
+  using RightShape = shape_t<B>;
+  constexpr auto left_axes = axis_list<LA>::values;
+  constexpr auto right_axes = axis_list<RA>::values;
+  static_assert(left_axes.size() == right_axes.size(),
                 "Contraction axis lists must have equal length");
-  static_assert(valid_axes<SA::rank()>(left), "Invalid left contraction axes");
-  static_assert(valid_axes<SB::rank()>(right),
+  static_assert(valid_axes<LeftShape::rank()>(left_axes),
+                "Invalid left contraction axes");
+  static_assert(valid_axes<RightShape::rank()>(right_axes),
                 "Invalid right contraction axes");
   // Guard the rank calculation so invalid axis lists do not underflow it.
-  if constexpr (left.size() == right.size() && valid_axes<SA::rank()>(left) &&
-                valid_axes<SB::rank()>(right)) {
-    for (std::size_t i = 0; i < left.size(); ++i)
-      check_static_contraction(SA::static_extent(left[i]),
-                               SB::static_extent(right[i]));
-    std::array<std::size_t, SA::rank() + SB::rank() - 2 * left.size()> sizes{};
-    std::size_t next = 0;
-    for (auto axis : free_axes<SA::rank(), LA>())
-      sizes[next++] = SA::static_extent(axis);
-    for (auto axis : free_axes<SB::rank(), RA>())
-      sizes[next++] = SB::static_extent(axis);
-    return sizes;
+  if constexpr (left_axes.size() == right_axes.size() &&
+                valid_axes<LeftShape::rank()>(left_axes) &&
+                valid_axes<RightShape::rank()>(right_axes)) {
+    for (std::size_t axis_pair = 0; axis_pair < left_axes.size(); ++axis_pair)
+      check_static_contraction(
+          LeftShape::static_extent(left_axes[axis_pair]),
+          RightShape::static_extent(right_axes[axis_pair]));
+    return contraction_dimensions(
+        static_shape<LeftShape>{}, static_shape<RightShape>{},
+        ContractionAxes<LeftShape::rank(), RightShape::rank(),
+                        left_axes.size()>{left_axes, right_axes});
   }
+}
+// Both typed axis packs and intrinsic attributes execute this same kernel.
+template <typename R, typename OutputShape, ResultKind Kind, TensorLike A,
+          TensorLike B, std::size_t Count>
+auto contract_values(const A &left, const B &right,
+                     const ContractionAxes<A::rank(), B::rank(), Count> &axes) {
+  auto left_shape = detail::read_shape(left);
+  auto right_shape = detail::read_shape(right);
+  std::array<std::size_t, Count> reduction_sizes{};
+  for (std::size_t axis_pair = 0; axis_pair < Count; ++axis_pair) {
+    reduction_sizes[axis_pair] = left_shape.extent(axes.left_axes[axis_pair]);
+    if (reduction_sizes[axis_pair] !=
+        right_shape.extent(axes.right_axes[axis_pair]))
+      throw std::invalid_argument("Incompatible contraction dimensions");
+  }
+  auto reduction_shape = std::dextents<std::size_t, Count>{reduction_sizes};
+  detail::element_count(reduction_shape);
+  auto output_sizes = contraction_dimensions(left_shape, right_shape, axes);
+  for (std::size_t axis = 0; axis < output_sizes.size(); ++axis)
+    if (OutputShape::static_extent(axis) != DynExtent &&
+        output_sizes[axis] != OutputShape::static_extent(axis))
+      throw std::invalid_argument(
+          "Contraction result disagrees with its static shape");
+  return detail::generate_tensor_result<R, Kind>(
+      OutputShape{output_sizes}, [&](const auto &output_index) {
+        std::array<std::size_t, std::remove_cvref_t<A>::rank()> left_index{};
+        std::array<std::size_t, std::remove_cvref_t<B>::rank()> right_index{};
+        std::size_t output_axis = 0;
+        for (auto axis : axes.left_free_axes)
+          left_index[axis] = output_index[output_axis++];
+        for (auto axis : axes.right_free_axes)
+          right_index[axis] = output_index[output_axis++];
+        R sum{};
+        detail::for_each_index(
+            reduction_shape, [&](const auto &reduction_index) {
+              for (std::size_t axis_pair = 0; axis_pair < Count; ++axis_pair) {
+                left_index[axes.left_axes[axis_pair]] =
+                    reduction_index[axis_pair];
+                right_index[axes.right_axes[axis_pair]] =
+                    reduction_index[axis_pair];
+              }
+              sum += detail::indexed(left, left_index) *
+                     detail::indexed(right, right_index);
+            });
+        return sum;
+      });
 }
 } // namespace math::detail
 
@@ -358,37 +510,52 @@ export namespace math {
 // promotion. Two vectors contract to a scalar.
 template <TensorLike A, TensorLike B>
   requires(std::remove_cvref_t<A>::rank() > 0 &&
-           std::remove_cvref_t<B>::rank() > 0)
-auto matmul(const A &a, const B &b) {
-  constexpr std::size_t ar = std::remove_cvref_t<A>::rank(),
-                        br = std::remove_cvref_t<B>::rank();
-  constexpr auto ab = ar > 2 ? ar - 2 : 0, bb = br > 2 ? br - 2 : 0;
-  using Out = detail::dimensions_shape_t<detail::matmul_dimensions<A, B>()>;
-  constexpr auto batches = Out::rank() - (ar != 1) - (br != 1);
+           std::remove_cvref_t<B>::rank() > 0 &&
+           detail::ProductAccumulable<A, B>)
+auto matmul(const A &left, const B &right) {
+  constexpr std::size_t left_rank = std::remove_cvref_t<A>::rank(),
+                        right_rank = std::remove_cvref_t<B>::rank();
+  constexpr auto left_batch_rank = left_rank > 2 ? left_rank - 2 : 0,
+                 right_batch_rank = right_rank > 2 ? right_rank - 2 : 0;
+  using OutputShape =
+      detail::dimensions_shape_t<detail::matmul_dimensions<A, B>()>;
+  constexpr auto batch_rank =
+      OutputShape::rank() - (left_rank != 1) - (right_rank != 1);
   using R = detail::sum_product_t<A, B>;
-  auto sa = detail::read_shape(a);
-  auto sb = detail::read_shape(b);
-  const auto inner = sa.extent(ar - 1);
-  if (inner != sb.extent(br == 1 ? 0 : br - 2))
+  auto left_shape = detail::read_shape(left);
+  auto right_shape = detail::read_shape(right);
+  const auto contraction_size = left_shape.extent(left_rank - 1);
+  if (contraction_size !=
+      right_shape.extent(right_rank == 1 ? 0 : right_rank - 2))
     throw std::invalid_argument("Incompatible matmul contraction dimensions");
-  auto sizes = detail::matmul_dimensions(sa, sb, detail::broadcast_extent);
-  return detail::generate_result<R, detail::contraction_result<Out, A, B>>(
-      Out{sizes}, [&](const auto &out) {
-        std::array<std::size_t, ar> ai{};
-        std::array<std::size_t, br> bi{};
-        for (std::size_t i = 0; i < ab; ++i)
-          ai[i] = sa.extent(i) == 1 ? 0 : out[batches - ab + i];
-        for (std::size_t i = 0; i < bb; ++i)
-          bi[i] = sb.extent(i) == 1 ? 0 : out[batches - bb + i];
-        if constexpr (ar != 1)
-          ai[ar - 2] = out[batches];
-        if constexpr (br != 1)
-          bi[br - 1] = out[batches + (ar != 1)];
+  auto output_sizes = detail::matmul_dimensions(left_shape, right_shape,
+                                                detail::broadcast_extent);
+  return detail::generate_tensor_result<
+      R, detail::contraction_result_kind<OutputShape, A, B>>(
+      OutputShape{output_sizes}, [&](const auto &output_index) {
+        std::array<std::size_t, left_rank> left_index{};
+        std::array<std::size_t, right_rank> right_index{};
+        for (std::size_t axis = 0; axis < left_batch_rank; ++axis)
+          left_index[axis] =
+              left_shape.extent(axis) == 1
+                  ? 0
+                  : output_index[batch_rank - left_batch_rank + axis];
+        for (std::size_t axis = 0; axis < right_batch_rank; ++axis)
+          right_index[axis] =
+              right_shape.extent(axis) == 1
+                  ? 0
+                  : output_index[batch_rank - right_batch_rank + axis];
+        if constexpr (left_rank != 1)
+          left_index[left_rank - 2] = output_index[batch_rank];
+        if constexpr (right_rank != 1)
+          right_index[right_rank - 1] =
+              output_index[batch_rank + (left_rank != 1)];
         R sum{};
-        for (std::size_t k = 0; k < inner; ++k) {
-          ai[ar - 1] = k;
-          bi[br == 1 ? 0 : br - 2] = k;
-          sum += detail::indexed(a, ai) * detail::indexed(b, bi);
+        for (std::size_t k = 0; k < contraction_size; ++k) {
+          left_index[left_rank - 1] = k;
+          right_index[right_rank == 1 ? 0 : right_rank - 2] = k;
+          sum += detail::indexed(left, left_index) *
+                 detail::indexed(right, right_index);
         }
         return sum;
       });
@@ -397,51 +564,18 @@ auto matmul(const A &a, const B &b) {
 // Sum over paired axes; output keeps free left axes before free right axes.
 // Empty axis lists give an outer product; reducing every axis gives a scalar.
 template <typename LeftAxes, typename RightAxes, TensorLike A, TensorLike B>
-auto contract(const A &a, const B &b) {
-  using Out = detail::dimensions_shape_t<
+  requires detail::ProductAccumulable<A, B>
+auto contract(const A &left, const B &right) {
+  using OutputShape = detail::dimensions_shape_t<
       detail::contraction_dimensions<LeftAxes, RightAxes, A, B>()>;
   using R = detail::sum_product_t<A, B>;
-  constexpr auto left = detail::axis_list<LeftAxes>::values;
-  constexpr auto right = detail::axis_list<RightAxes>::values;
-  auto sa = detail::read_shape(a);
-  auto sb = detail::read_shape(b);
-  constexpr auto left_free =
-      detail::free_axes<decltype(sa)::rank(), LeftAxes>();
-  constexpr auto right_free =
-      detail::free_axes<decltype(sb)::rank(), RightAxes>();
-  std::array<std::size_t, left.size()> reduced{};
-  for (std::size_t i = 0; i < left.size(); ++i) {
-    reduced[i] = sa.extent(left[i]);
-    if (reduced[i] != sb.extent(right[i]))
-      throw std::invalid_argument("Incompatible contraction dimensions");
-  }
-  auto reduction = std::dextents<std::size_t, left.size()>{reduced};
-  detail::element_count(reduction);
-  std::array<std::size_t, Out::rank()> sizes{};
-  std::size_t next = 0;
-  for (auto axis : left_free)
-    sizes[next++] = sa.extent(axis);
-  for (auto axis : right_free)
-    sizes[next++] = sb.extent(axis);
-  return detail::generate_result<R, detail::contraction_result<Out, A, B>>(
-      Out{sizes}, [&](const auto &out) {
-        std::array<std::size_t, std::remove_cvref_t<A>::rank()> ai{};
-        std::array<std::size_t, std::remove_cvref_t<B>::rank()> bi{};
-        std::size_t position = 0;
-        for (auto axis : left_free)
-          ai[axis] = out[position++];
-        for (auto axis : right_free)
-          bi[axis] = out[position++];
-        R sum{};
-        detail::for_each_index(reduction, [&](const auto &index) {
-          for (std::size_t i = 0; i < left.size(); ++i) {
-            ai[left[i]] = index[i];
-            bi[right[i]] = index[i];
-          }
-          sum += detail::indexed(a, ai) * detail::indexed(b, bi);
-        });
-        return sum;
-      });
+  constexpr auto left_axes = detail::axis_list<LeftAxes>::values;
+  constexpr auto right_axes = detail::axis_list<RightAxes>::values;
+  constexpr detail::ContractionAxes<A::rank(), B::rank(), left_axes.size()>
+      contracted_axes{left_axes, right_axes};
+  return detail::contract_values<
+      R, OutputShape, detail::contraction_result_kind<OutputShape, A, B>>(
+      left, right, contracted_axes);
 }
 
 // Return a broadcast view with shared ownership of the input's storage.
@@ -491,7 +625,7 @@ template <TensorLike T> auto operator-(const T &value) {
   return detail::map_unary(std::negate<>{}, value);
 }
 
-// Convert elements explicitly, preserving logical shape and compact storage.
+// Convert elements explicitly, preserving logical shape and inline storage.
 // Narrowing follows static_cast; ordinary arithmetic still uses C++ promotion.
 template <typename R, TensorLike T>
   requires(std::is_arithmetic_v<R> &&
@@ -504,79 +638,75 @@ auto astype(const T &value) {
 // Scalar math determines each result element's type, e.g. sqrt(int) gives
 // double.
 template <TensorLike T> auto sin(const T &value) {
-  return detail::map_unary([](auto x) { return std::sin(x); }, value);
+  return detail::map_unary(detail::scalar_sin{}, value);
 }
 
 template <TensorLike T> auto cos(const T &value) {
-  return detail::map_unary([](auto x) { return std::cos(x); }, value);
+  return detail::map_unary(detail::scalar_cos{}, value);
 }
 
 template <TensorLike T> auto tan(const T &value) {
-  return detail::map_unary([](auto x) { return std::tan(x); }, value);
+  return detail::map_unary(detail::scalar_tan{}, value);
 }
 
 template <TensorLike T> auto asin(const T &value) {
-  return detail::map_unary([](auto x) { return std::asin(x); }, value);
+  return detail::map_unary(detail::scalar_asin{}, value);
 }
 
 template <TensorLike T> auto acos(const T &value) {
-  return detail::map_unary([](auto x) { return std::acos(x); }, value);
+  return detail::map_unary(detail::scalar_acos{}, value);
 }
 
 template <TensorLike T> auto atan(const T &value) {
-  return detail::map_unary([](auto x) { return std::atan(x); }, value);
+  return detail::map_unary(detail::scalar_atan{}, value);
 }
 
 template <TensorLike T> auto exp(const T &value) {
-  return detail::map_unary([](auto x) { return std::exp(x); }, value);
+  return detail::map_unary(detail::scalar_exp{}, value);
 }
 
 template <TensorLike T> auto log(const T &value) {
-  return detail::map_unary([](auto x) { return std::log(x); }, value);
+  return detail::map_unary(detail::scalar_log{}, value);
 }
 
 template <TensorLike T> auto sqrt(const T &value) {
-  return detail::map_unary([](auto x) { return std::sqrt(x); }, value);
+  return detail::map_unary(detail::scalar_sqrt{}, value);
 }
 
 template <TensorLike T> auto abs(const T &value) {
-  return detail::map_unary([](auto x) { return std::abs(x); }, value);
+  return detail::map_unary(detail::scalar_abs{}, value);
 }
 
 template <typename A, typename B>
   requires detail::EagerTensorOperands<A, B>
 auto atan2(const A &a, const B &b) {
-  return detail::map_binary([](auto x, auto y) { return std::atan2(x, y); }, a,
-                            b);
+  return detail::map_binary(detail::scalar_atan2{}, a, b);
 }
 
 template <typename A, typename B>
   requires detail::EagerTensorOperands<A, B>
 auto pow(const A &a, const B &b) {
-  return detail::map_binary([](auto x, auto y) { return std::pow(x, y); }, a,
-                            b);
+  return detail::map_binary(detail::scalar_pow{}, a, b);
 }
 
 template <typename A, typename B>
   requires detail::EagerTensorOperands<A, B>
 auto min(const A &a, const B &b) {
-  return detail::map_binary(
-      [](auto x, auto y) {
-        using R = std::common_type_t<decltype(x), decltype(y)>;
-        return std::min(R(x), R(y));
-      },
-      a, b);
+  return detail::map_binary(detail::scalar_min{}, a, b);
 }
 
 template <typename A, typename B>
   requires detail::EagerTensorOperands<A, B>
 auto max(const A &a, const B &b) {
-  return detail::map_binary(
-      [](auto x, auto y) {
-        using R = std::common_type_t<decltype(x), decltype(y)>;
-        return std::max(R(x), R(y));
-      },
-      a, b);
+  return detail::map_binary(detail::scalar_max{}, a, b);
+}
+
+// Match std::min/max's same-type overloads for plain TensorLike values too.
+template <TensorLike T> auto min(const T &a, const T &b) {
+  return detail::map_binary(detail::scalar_min{}, a, b);
+}
+template <TensorLike T> auto max(const T &a, const T &b) {
+  return detail::map_binary(detail::scalar_max{}, a, b);
 }
 
 } // namespace math

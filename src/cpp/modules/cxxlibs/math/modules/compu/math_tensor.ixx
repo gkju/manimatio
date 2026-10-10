@@ -53,6 +53,25 @@ constexpr std::size_t element_count(const Shape &shape) {
   return count;
 }
 
+// Check known axes here; dynamic sizes are checked against actual values.
+template <typename From, typename To>
+consteval bool static_axes_broadcastable() {
+  if constexpr (From::rank() > To::rank()) {
+    return false;
+  } else {
+    constexpr auto leading_axes = To::rank() - From::rank();
+    for (std::size_t axis = 0; axis < From::rank(); ++axis) {
+      auto source_extent = From::static_extent(axis);
+      auto target_extent = To::static_extent(axis + leading_axes);
+      if (source_extent != std::dynamic_extent &&
+          target_extent != std::dynamic_extent && source_extent != 1 &&
+          source_extent != target_extent)
+        return false;
+    }
+    return true;
+  }
+}
+
 // Dense row-major strides for a newly allocated tensor.
 template <typename Shape> auto row_major_mapping(const Shape &logical_shape) {
   // Validate before constructing an mdspan mapping.
@@ -86,13 +105,13 @@ struct tensor_layout {
 
     // Layout checks follow physical strides, regardless of logical axis order.
     auto axes_by_physical_stride() const noexcept {
-      std::array<std::size_t, Shape::rank()> order{};
+      std::array<std::size_t, Shape::rank()> sorted_axes{};
       for (std::size_t i = 0; i < Shape::rank(); ++i)
-        order[i] = i;
-      std::sort(order.begin(), order.end(), [&](auto a, auto b) {
+        sorted_axes[i] = i;
+      std::sort(sorted_axes.begin(), sorted_axes.end(), [&](auto a, auto b) {
         return physical_strides_[a] < physical_strides_[b];
       });
-      return order;
+      return sorted_axes;
     }
 
     // Shortest strides must fill a contiguous prefix before longer strides
@@ -107,12 +126,11 @@ struct tensor_layout {
         if (physical_strides_[axis] > physical_span)
           throw std::invalid_argument(
               "Tensor layout must cover its physical span without gaps");
-        auto contribution = detail::checked_product(
+        auto axis_span = detail::checked_product(
             logical_shape_.extent(axis) - 1, physical_strides_[axis]);
-        if (contribution >
-            std::numeric_limits<std::size_t>::max() - physical_span)
+        if (axis_span > std::numeric_limits<std::size_t>::max() - physical_span)
           throw std::length_error("Tensor span overflows");
-        physical_span += contribution;
+        physical_span += axis_span;
       }
       return physical_span;
     }
@@ -171,34 +189,26 @@ struct tensor_layout {
 } // namespace math
 
 namespace math::detail {
-// Unpack a logical coordinate into operator[], including value[] for rank zero.
-template <typename Value, std::size_t Rank>
-decltype(auto) indexed(Value &&value,
-                       const std::array<std::size_t, Rank> &index) {
-  return [&]<std::size_t... I>(std::index_sequence<I...>) -> decltype(auto) {
-    return std::forward<Value>(value)[index[I]...];
-  }(std::make_index_sequence<Rank>{});
-}
-
 // Visit logical coordinates in row-major order: once for a scalar, never for
 // an empty tensor. Physical strides do not affect this traversal.
 template <typename Shape, typename F>
-void for_each_index(const Shape &shape, F &&f) {
-  const auto count = element_count(shape);
-  std::array<std::size_t, Shape::rank()> index{};
-  for (std::size_t n = 0; n < count; ++n) {
-    std::invoke(f, index);
+void for_each_index(const Shape &shape, F &&visit) {
+  const auto logical_size = element_count(shape);
+  std::array<std::size_t, Shape::rank()> logical_index{};
+  for (std::size_t linear_index = 0; linear_index < logical_size;
+       ++linear_index) {
+    std::invoke(visit, logical_index);
     for (std::size_t axis = Shape::rank(); axis-- > 0;) {
-      if (++index[axis] != shape.extent(axis))
+      if (++logical_index[axis] != shape.extent(axis))
         break;
-      index[axis] = 0;
+      logical_index[axis] = 0;
     }
   }
 }
 
 // Both permutations and contractions need distinct, in-range axes.
-template <std::size_t Rank, std::size_t Count>
-consteval bool valid_axes(const std::array<std::size_t, Count> &axes) {
+template <std::size_t Rank>
+constexpr bool valid_axes(std::span<const std::size_t> axes) {
   std::array<bool, Rank> seen{};
   for (auto axis : axes) {
     if (axis >= Rank || seen[axis])
@@ -315,31 +325,23 @@ public:
     requires(sizeof...(Target) >= Shape::rank())
   auto broadcast_to(const std::extents<Index, Target...> &target_shape) const {
     using Result = Tensor<T, Target...>;
-    using Out = typename Result::Shape;
-    constexpr auto leading = Out::rank() - Shape::rank();
-    static_assert(
-        [] {
-          for (std::size_t axis = 0; axis < Shape::rank(); ++axis) {
-            auto from = Shape::static_extent(axis);
-            auto to = Out::static_extent(axis + leading);
-            if (from != DynExtent && to != DynExtent && from != 1 && from != to)
-              return false;
-          }
-          return true;
-        }(),
-        "Incompatible static broadcast dimensions");
+    using OutputShape = typename Result::Shape;
+    constexpr auto leading_axes = OutputShape::rank() - Shape::rank();
+    static_assert(detail::static_axes_broadcastable<Shape, OutputShape>(),
+                  "Incompatible static broadcast dimensions");
     // Foreign extents may use another index type; normalize before mapping.
-    std::array<std::size_t, Out::rank()> sizes{};
-    for (std::size_t axis = 0; axis < Out::rank(); ++axis)
+    std::array<std::size_t, OutputShape::rank()> sizes{};
+    for (std::size_t axis = 0; axis < OutputShape::rank(); ++axis)
       sizes[axis] = detail::checked_extent(target_shape.extent(axis));
-    Out logical_shape{sizes};
-    std::array<std::size_t, Out::rank()> physical_strides{};
+    OutputShape logical_shape{sizes};
+    std::array<std::size_t, OutputShape::rank()> physical_strides{};
     for (std::size_t axis = 0; axis < Shape::rank(); ++axis) {
-      auto from = extent(axis);
-      auto to = logical_shape.extent(axis + leading);
-      if (from != to && from != 1)
+      auto source_extent = extent(axis);
+      auto target_extent = logical_shape.extent(axis + leading_axes);
+      if (source_extent != target_extent && source_extent != 1)
         throw std::invalid_argument("Incompatible broadcast dimensions");
-      physical_strides[axis + leading] = from == to ? mapping.stride(axis) : 0;
+      physical_strides[axis + leading_axes] =
+          source_extent == target_extent ? mapping.stride(axis) : 0;
     }
     return Result(typename Result::Mapping{logical_shape, physical_strides},
                   storage);
@@ -492,22 +494,22 @@ public:
 
 template <typename T, std::size_t... Extents>
 MutableTensor<T, Extents...> Tensor<T, Extents...>::to_mutable() const {
-  auto dense = detail::row_major_mapping(mapping.extents());
-  if (mapping == Mapping{dense})
-    return MutableTensor<T, Extents...>(dense, *storage);
-  MutableTensor<T, Extents...> result(mapping.extents());
-  auto *out = result.view().data_handle();
+  auto dense_mapping = detail::row_major_mapping(mapping.extents());
+  if (mapping == Mapping{dense_mapping})
+    return MutableTensor<T, Extents...>(dense_mapping, *storage);
+  MutableTensor<T, Extents...> mutable_copy(mapping.extents());
+  auto *next_element = mutable_copy.view().data_handle();
   detail::for_each_index(mapping.extents(), [&](const auto &index) {
-    *out++ = detail::indexed(*this, index);
+    *next_element++ = detail::indexed(*this, index);
   });
-  return result;
+  return mutable_copy;
 }
 
 template <typename T, std::size_t... Extents>
 template <typename F>
 Tensor<T, Extents...> Tensor<T, Extents...>::updated(F &&update) const {
-  auto work = to_mutable();
-  std::invoke(std::forward<F>(update), work);
-  return std::move(work).freeze();
+  auto mutable_copy = to_mutable();
+  std::invoke(std::forward<F>(update), mutable_copy);
+  return std::move(mutable_copy).freeze();
 }
 } // namespace math

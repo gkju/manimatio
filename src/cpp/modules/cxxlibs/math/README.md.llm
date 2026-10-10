@@ -12,7 +12,7 @@ matrix products, contractions, and their expression adapters.
 - `MutableTensor<T, Extents...>` is an exclusively owned working value with the
   same indexing and shape interface. Copies are deep. It can be read and written
   directly, including through its mutable `mdspan` view.
-- `Vec<T, N>` and `Matrix<T, Rows, Columns>` are compact renderer value types.
+- `Vec<T, N>` and `Matrix<T, Rows, Columns>` store their elements inline.
   Their only storage is a fixed `std::array`. `Vec2`, `Vec3`, and `Matrix4x4`
   retain the existing double-precision names. These types are not tensor handles.
 
@@ -56,7 +56,7 @@ also to calls on `std::move(value)`.
 
 A mutable lvalue permutation makes an independent deep copy; permuting a mutable
 rvalue moves its buffer instead. Neither creates shared writable aliases.
-Compact `Matrix::transpose()` returns a compact value copy.
+`Matrix::transpose()` returns a copy with inline storage.
 
 ## Updates
 
@@ -168,12 +168,17 @@ Elementwise functions include `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
 `atan2`, `exp`, `log`, `sqrt`, `abs`, `pow`, `min`, and `max`. Element types follow
 C++ scalar arithmetic/function return types, including integer division and the
 promotion of integer inputs to floating point for functions such as `sqrt`.
-`min` and `max` use the common element type of their operands.
+`min` and `max` convert both operands to their common element type before
+comparing. Two `short` operands therefore return `short`, while `short + short`
+returns `int`. Mixed signed/unsigned inputs follow that common type's comparison
+rules; cast explicitly if a different comparison type is needed.
 
 `astype<T>(value)` explicitly converts each element using `static_cast<T>`,
-preserving the logical shape. It returns an owning tensor, or a compact value
-for `Vec`/`Matrix` inputs. Reactive inputs return a reactive cast. There is no
-implicit conversion between tensors of different element types.
+preserving the logical shape. `Vec`/`Matrix` results keep inline storage;
+other readers produce an owning `Tensor`. `Expr`/`Param` inputs return
+an `Expr` cast. This converts element types; it does not convert a `Vec` into a
+`Tensor`. There is no implicit conversion between tensors of different element
+types.
 
 ```cpp
 math::Param<math::Tensor<float, 2>> p{math::tensor<float>({2, 4})};
@@ -185,6 +190,8 @@ p = math::astype<float>(p.get() * 0.5);   // update the existing node
 Parameter compound assignments require the result to convert back to their
 value type. For example, adding two `Tensor<short, ...>` values produces an
 `int` tensor: use `p = astype<short>(p.get() + value)` to narrow explicitly.
+`track()` requires an exact value type too: use `p.track(astype<float>(t * 2.0))`
+when a `Param<float>` follows a promoted expression.
 
 ## Products and generic readers
 
@@ -212,9 +219,10 @@ auto composed = a(b);        // matmul(a, b): apply b first, then a
 auto nested = a(b(vector));  // successive linear maps
 ```
 
-Calls accept rank-one or rank-two readers and their expressions. They forward
-to `matmul`, preserving element promotion, shape checks, and eager/reactive
-behavior; a reactive call snapshots raw mutable values and borrowed readers.
+Calls accept rank-one or rank-two readers and their `Expr`/`Param` forms. They
+forward to `matmul`, preserving element promotion and shape checks. An
+`Expr`/`Param` operand makes the result an `Expr`; plain mutable values and
+borrowed readers are then copied into immutable snapshots.
 Scalars, vectors, and tensors above rank two are not callable. Use `matmul`
 directly for batched products or when the left operand is a foreign reader.
 Indexing remains `value[i, j]`, and `*` remains elementwise.
@@ -244,26 +252,26 @@ standard-library types:
 bring the desired operators into scope, such as `using math::operator+;`.
 Named calls such as `math::sin(view)` and `math::matmul(a, b)` work directly.
 
-Operations on compact `Vec`/`Matrix` operands retain compact results of rank one
+Operations on inline `Vec`/`Matrix` operands retain inline results of rank one
 or two. Mixing in a tensor or generic reader produces an owning `Tensor`;
 full contractions always return scalars. Static dimensions are preserved when
 determinable. Invalid static shapes fail compilation, dynamic mismatches throw
 `std::invalid_argument`, and size overflow throws `std::length_error`.
 
-## Factories and reactive tensors
+## Tensor factories and Expr/Param
 
 The `tensor<T>` factory infers every static dimension of a C++ array of any rank.
 Untyped nested braces also work for vectors and matrices; these deduction
-overloads share the same generic array implementation. Literal-only inputs
-produce eager immutable tensors. Any `Param` or `Expr` entry promotes the entire
-construction to a tensor-valued expression.
-Eager arrays are copied with a loop; their element count does not grow the
-factory's template argument pack. Reactive arrays still expand entries into
-individual graph dependencies.
+overloads share the same generic array implementation. Plain values produce
+immutable tensors. Any `Param` or `Expr` entry makes the result an
+`Expr<Tensor<...>>`.
+Arrays of plain values are copied with a loop; their element count does not grow
+the factory's template argument pack. Arrays of `Expr`/`Param` entries expand
+into individual graph dependencies.
 Typed-array and explicit-shape entries are converted to the requested element
-type, with reactive conversions remaining in the graph. Bare braces deduce
-homogeneous numeric source types before conversion; heterogeneous numeric
-braces still follow C++ list-initialization rules. Use the explicit-shape form
+type, with conversions of `Expr`/`Param` entries recorded in the graph. Bare
+braces deduce homogeneous numeric source types before conversion; heterogeneous
+numeric braces still follow C++ list-initialization rules. Use the explicit-shape form
 when mixing runtime numeric types that would otherwise narrow.
 
 ```cpp
@@ -280,7 +288,7 @@ auto literal_volume = math::tensor<float>(values); // Tensor<float, 2, 1, 2>
 
 // A typed array supplies the rank for deeper mixed parameter/literal braces.
 using Entries = math::Expr<float>[2][1][2];
-auto reactive_volume = math::tensor<float>(Entries{{{t, 1}}, {{2, t}}});
+auto volume_expr = math::tensor<float>(Entries{{{t, 1}}, {{2, t}}});
 // Expr<Tensor<float, 2, 1, 2>>
 
 // Runtime extents or empty shapes use an explicit std::extents and row-major
@@ -289,28 +297,132 @@ auto volume = math::tensor<float>(
     std::extents<std::size_t, 2, 1, 2>{}, t, 1, 2, 3);
 ```
 
-Operations evaluate eagerly for plain operands and return an `Expr` when an
-operand is reactive. Parameters are never evaluated during factory construction.
+Operations on plain values compute immediately. An `Expr`/`Param` operand makes
+the result an `Expr`. Parameters are never evaluated during factory construction.
 Updates invalidate dependent results; cached immutable snapshots remain valid.
-Raw mutable values and borrowed readers passed to lazy operations are copied
+Raw mutable values and borrowed readers passed to intrinsic builders are copied
 into immutable constants, so later external edits do not silently alter the
-graph. As with `apply`, expression values themselves must obey their ownership
+graph. Other plain values must be copyable and follow their C++ copy semantics.
+C arrays require an explicit owning value, such as `std::string(buffer)` or
+`tensor<float>(array)`; builders never implicitly decay them to pointers.
+Copying an explicit pointer or `std::string_view` does not copy its contents.
+As with `apply`, expression values themselves must obey their ownership
 and dependency contracts; a `Param` holding a borrowed view still requires its
 backing storage to remain alive.
 
-Tensor expression operations currently use `FuncNode` and report `OpaqueFunc`.
-They do not yet carry intrinsic operation identities for a compiler backend.
+Built-in expression operations use intrinsic nodes. Scalar and tensor arguments
+retain their individual types; results follow the underlying operation's
+promotion rules. For example, `sin(Expr<int>)` produces `Expr<double>`, and a
+float expression multiplied by a double literal produces a double expression.
+Use `astype<T>(expr)` for an explicit scalar or tensor element conversion.
+
+## Intrinsics and runtime inspection
+
+Typed C++ expression handles assemble graph topology at runtime. Each builder
+fixes an operation signature at compile time; attributes such as contraction
+axes can be runtime values. This does not require a runtime registry.
+
+Every `GraphNode` exposes `describe()` and ordered `get_children()`. A `NodeDesc`
+contains the result `TypeDesc`, node-specific metadata, and a `CapabilitySet`.
+Repeated operands remain repeated edges to the same node. Parameter identity is
+its shared node object; tracking changes its child edge, not its identity.
+Tracking a direct or transitive cycle throws before changing the existing graph.
+
+`TypeDesc::cpp_type` preserves exact host identity. Its semantic `value` describes
+a scalar kind, tensor element type and dimensions, or an opaque custom type.
+Scalars and rank-zero tensors remain distinct; inline vectors and owning tensors
+can have identical logical metadata while retaining different host identities.
+Numeric metadata covers boolean, signed/unsigned 8/16/32/64-bit integers and
+IEEE binary32/binary64. Other representations remain opaque unless adapted.
+Specialize `type_descriptor<T>()` to describe an additional host type.
+Custom tensor elements remain opaque by default, even when a scalar specialization
+describes them as numeric: that specialization does not define their array layout.
+Place descriptor and constant-view specializations alongside the custom type,
+visible before the first use in every translation unit. These function templates
+support explicit specializations; partial specializations are not supported.
+
+Inspection never evaluates dependencies. Static dimensions appear as `StaticDim`;
+declared dynamic dimensions remain `DynamicDim`, even after a parameter has been
+evaluated or updated. `DynamicDim` means an unknown size; equal descriptors do
+not imply that two dynamic axes have equal sizes. Symbolic size relationships
+would belong to graph shape analysis, where axes can be identified by node and
+axis. Broadcast and construction attributes carry captured concrete sizes.
+Constant descriptors expose borrowed scalar/tensor data through
+`ConstantView`; retain the constant node while using a view. Custom accessors
+remain opaque because their logical values may differ from their raw storage.
+Tensor views report logical dimensions and physical strides, including zero
+strides. Custom constants are opaque unless they specialize `constant_view<T>()`.
+
+```cpp
+auto desc = expression.get_node()->describe();
+if (auto *operation = std::get_if<math::IntrinsicDesc>(&desc.node)) {
+  auto opcode = operation->op;
+  // operation->attributes contains axes, cast destinations or captured shapes.
+}
+bool cpu_available = desc.capabilities.contains(math::Backend::Cpu);
+```
+
+`Backend` names `Cpu`, `Jit`, `Cuda` and `CuBlas`. A capability bit means an
+implementation is available for that node. Currently only CPU evaluators are
+implemented. Dependencies must also be executable for the whole graph to run.
+Future backends must check the full signature, attributes and runtime layouts
+before adding their capability bits; a custom `operator+` alone cannot establish
+GPU support.
+
+The customization point is `Intrinsic<IntrinsicOpType, R(Args...)>`. Defaults
+invoke scalar operations or tensor CPU kernels and require the exact declared
+result type. An implementation's `supported` constant indicates CPU support for
+its signature. Its const call operator accepts `const Args&...`; optional
+`attributes()` returns one of the `IntrinsicAttributes` variants.
+
+```cpp
+struct Angle { float radians; };
+namespace math {
+template <> struct Intrinsic<IntrinsicOpType::Sin, float(Angle)> {
+  static constexpr bool supported = true;
+  float operator()(const Angle &angle) const {
+    return std::sin(angle.radians);
+  }
+};
+}
+
+auto result = math::make_intrinsic<math::IntrinsicOpType::Sin, float>(angle_expr);
+```
+
+`make_intrinsic<Op>(args...)` deduces the result from the default operation.
+The explicit-result form above selects a custom signature. If its CPU
+implementation is missing, the node remains inspectable, advertises no CPU
+capability, and throws `UnsupportedIntrinsic` on evaluation. This form requires
+a default-constructible implementation. Operations with required attributes,
+such as contraction axes or a broadcast shape, use
+`make_intrinsic(implementation, args...)` instead.
+Unsupported nodes throw before evaluating their operands. Direct intrinsic calls
+and `invoke()` also report `UnsupportedIntrinsic`. An `attributes()` member must
+be const and return a value convertible to `IntrinsicAttributes`.
+
+`IntrinsicNode::invoke(values...)` and `FuncNode::invoke(values...)` execute on
+supplied operands without traversing dependencies or reading/writing the graph
+cache. Normal `evaluate()` fetches dependencies and caches the same computation.
+This separates the CPU implementation from future execution scheduling.
+
+Matmul and contraction each stay one semantic intrinsic with operand edges and
+inspectable attributes. Their loops run inside the CPU kernel at evaluation;
+they never expand into scalar expression subgraphs. Arbitrary `apply` callables
+remain `OpaqueFunc` nodes and can serve as CPU steps in a future hybrid executor.
 
 ## Implementation conventions
 
 Keep tensor data members first so ownership and layout are visible before the
 API. Use short plain `//` comments for helper contracts, shape rules, ownership,
 and surprising cases; closely related overloads can share a comment.
+Name `Expr`/`Param` and plain values directly in comments.
 
 `math_tensor_traits.ixx` defines the small `TensorLike` reader protocol, which
 core expressions can use without depending on the tensor kernels.
-`math_tensor_ops.ixx` contains shape inference and eager CPU evaluation;
-`math_tensor_exprops.ixx` connects those operations to graph dependencies.
+`math_tensor_ops.ixx` contains shape inference and CPU kernels for plain values.
+`math_intrinsics.ixx` defines typed operation implementations independently of
+graph traversal. `math_exprops.ixx` builds `Expr` nodes for scalars and
+tensors; `math_tensor_exprops.ixx` supplies tensor factories and shape/axis helpers.
 Keep axis ordering, static versus runtime checks, and storage aliasing explicit
 so future CUDA C++/JIT lowering can preserve the same semantics.
 
@@ -320,8 +432,8 @@ The current implementation owns host memory; it is not a CUDA runtime or kernel
 ABI. Keep ownership separate from the representation a backend evaluates:
 
 - Graph operations describe tensor values, element types, shapes, and axes.
-  Construction, transpose, permutation, and indexing need explicit operation
-  identities for lowering. An arbitrary `apply()` lambda or `updated()` callback
+  Construction has an intrinsic identity; future expression-level transpose,
+  permutation and indexing operations will need identities too. An arbitrary `apply()` lambda or `updated()` callback
   is opaque and is not automatically compilable.
 - Lowered buffers need a pointer in the correct address space, an element
   offset (currently zero), extents, and element strides. `view()` exposes the

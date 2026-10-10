@@ -1,30 +1,43 @@
 module;
 
-#include <algorithm>
-#include <cmath>
-#include <functional>
 #include <memory>
-#include <tuple>
-#include <type_traits>
-#include <utility>
+#include <unordered_set>
 #include <vector>
 
 export module math:ast;
+import :node_desc;
 
 export namespace math {
-
-enum class NodeType { Constant, Param, Var, IntrinsicOp, OpaqueFunc };
 
 class GraphNode {
 protected:
   mutable bool is_dirty = true;
   mutable std::vector<const GraphNode *> dependents;
 
+  // Follow dependent edges for cycle checks without allocating child lists.
+  bool reaches_dependent(const GraphNode *target_node) const {
+    if (dependents.empty())
+      return false;
+    std::vector<const GraphNode *> pending_nodes = dependents;
+    std::unordered_set<const GraphNode *> visited_nodes;
+    while (!pending_nodes.empty()) {
+      const auto *node = pending_nodes.back();
+      pending_nodes.pop_back();
+      if (node == target_node)
+        return true;
+      if (visited_nodes.insert(node).second)
+        pending_nodes.insert(pending_nodes.end(), node->dependents.begin(),
+                             node->dependents.end());
+    }
+    return false;
+  }
+
 public:
   virtual ~GraphNode() = default;
   virtual std::vector<std::shared_ptr<const GraphNode>>
   get_children() const = 0;
   virtual NodeType get_node_type() const = 0;
+  virtual NodeDesc describe() const = 0;
 
   void add_dependent(const GraphNode *dep) const { dependents.push_back(dep); }
 

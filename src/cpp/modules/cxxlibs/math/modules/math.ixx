@@ -1,4 +1,6 @@
 export module math;
+export import :node_desc;
+export import :intrinsics;
 export import :ast;
 export import :nodes;
 export import :expression;
