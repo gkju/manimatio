@@ -210,8 +210,11 @@ TEST_CASE("Mixed scalar expressions preserve promotion at every node",
   REQUIRE((small + small).evaluate() == 14);
   auto narrowed = math::astype<int>(widened);
   REQUIRE(narrowed.evaluate() == 0);
-  REQUIRE(std::get<math::CastAttributes>(intrinsic(narrowed).attributes)
-              .destination == math::type_descriptor<int>());
+  REQUIRE(intrinsic(narrowed).op == Op::Cast);
+  REQUIRE(
+      std::holds_alternative<std::monostate>(intrinsic(narrowed).attributes));
+  REQUIRE(narrowed.get_node()->describe().result_type ==
+          math::type_descriptor<int>());
 }
 
 TEST_CASE("Expr min and max participate in standard overload lookup",
@@ -405,7 +408,7 @@ TEST_CASE("Matmul and contraction remain single semantic nodes",
   REQUIRE(contraction.evaluate()[1, 1] == 22.f);
 }
 
-TEST_CASE("Tensor constructors casts and broadcasting expose their attributes",
+TEST_CASE("Tensor constructors casts and broadcasting stay inspectable",
           "[math][intrinsics][tensor]") {
   math::Param<double> value{2.5};
   auto values = math::tensor<float>({value, 1});

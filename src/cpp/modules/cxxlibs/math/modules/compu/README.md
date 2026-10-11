@@ -1,4 +1,5 @@
-The `compu` directory contains the computational math helpers. The code in this
+The `compu` directory contains tensor, vector, and matrix storage and layout
+helpers. CPU tensor operations live in `../evaluation/cpu`. The code in this
 directory has been largely LLM-authored and end users should rely on the user
 facing API only. The decision to use a large amount of LLM-generated code (as
 opposed to blas/glm) for tensor ops has been mainly motivated by the need for

@@ -12,7 +12,7 @@ import :nodes;
 import :expression;
 import :tensor_traits;
 import :tensor_ops;
-import :intrinsics;
+import :cpu_intrinsics;
 
 export namespace math {
 

@@ -8,7 +8,8 @@ module;
 #include <type_traits>
 #include <utility>
 
-export module math:intrinsics;
+export module math:cpu_intrinsics;
+import :intrinsic;
 import :node_desc;
 import :tensor_traits;
 import :tensor;
@@ -56,7 +57,7 @@ template <IntrinsicOpType Op> struct default_intrinsic {
   template <typename A, typename B>
     requires(std::invocable<scalar_intrinsic<Op>, const element_t<A> &,
                             const element_t<B> &> &&
-             ((!TensorLike<A> && !TensorLike<B>) || EagerTensorOperands<A, B>))
+             ((!TensorLike<A> && !TensorLike<B>) || TensorValueOperands<A, B>))
   auto operator()(const A &a, const B &b) const {
     if constexpr (TensorLike<A> || TensorLike<B>)
       return map_binary(scalar_intrinsic<Op>{}, a, b);
@@ -120,9 +121,6 @@ struct Intrinsic<IntrinsicOpType::Cast, R(A)> {
       return math::astype<detail::element_t<R>>(a);
     else
       return static_cast<R>(a);
-  }
-  IntrinsicAttributes attributes() const {
-    return CastAttributes{type_descriptor<R>()};
   }
 };
 

@@ -357,7 +357,8 @@ strides. Custom constants are opaque unless they specialize `constant_view<T>()`
 auto desc = expression.get_node()->describe();
 if (auto *operation = std::get_if<math::IntrinsicDesc>(&desc.node)) {
   auto opcode = operation->op;
-  // operation->attributes contains axes, cast destinations or captured shapes.
+  // operation->attributes contains axes or captured shapes.
+  // desc.result_type also specifies the destination of a cast.
 }
 bool cpu_available = desc.capabilities.contains(math::Backend::Cpu);
 ```
@@ -419,17 +420,124 @@ Name `Expr`/`Param` and plain values directly in comments.
 
 `math_tensor_traits.ixx` defines the small `TensorLike` reader protocol, which
 core expressions can use without depending on the tensor kernels.
-`math_tensor_ops.ixx` contains shape inference and CPU kernels for plain values.
-`math_intrinsics.ixx` defines typed operation implementations independently of
-graph traversal. `math_exprops.ixx` builds `Expr` nodes for scalars and
+`evaluation/cpu/math_tensor_ops.ixx` contains shape inference and CPU kernels for
+plain values. `evaluation/cpu/math_cpu_intrinsics.ixx` defines typed CPU
+implementations independently of graph traversal. `math_intrinsic.ixx` declares
+the customization point and its unsupported-operation exception, without
+importing kernels. `math_exprops.ixx` builds `Expr` nodes for scalars and
 tensors; `math_tensor_exprops.ixx` supplies tensor factories and shape/axis helpers.
 Keep axis ordering, static versus runtime checks, and storage aliasing explicit
 so future CUDA C++/JIT lowering can preserve the same semantics.
 
-## Future JIT/CUDA boundary
+## Shared graph nodes and CUDA
 
-The current implementation owns host memory; it is not a CUDA runtime or kernel
-ABI. Keep ownership separate from the representation a backend evaluates:
+`include/math/graph_node.hpp` exposes `GraphNode` and `ComputationNode<T>`.
+`include/math/node_desc.hpp` defines their descriptor types and native scalar
+`type_descriptor<T>()`. Tensor and custom type descriptions remain in `math`.
+The `math` module re-exports the same classes. The `math_graph_headers` CMake
+target supplies the headers without importing modules or CPU kernels.
+
+CUDA backend `.cpp` code belongs in `cuda_ext/host`, with its sources listed
+explicitly in that directory's CMake file and built by the main Clang/libc++
+toolchain. Currently it contains the dot snippet. Backend code can include the
+graph headers or import `math` for
+Expr/Param authoring. Pass `expression.get_node()` directly: node identity,
+ordered operand edges, descriptors, constant storage and CPU evaluation remain
+available on the original graph. Retain a shared node handle while reading
+borrowed constant data or using it asynchronously.
+
+For header-defined nodes with fixed operands, `include/math/node_inputs.hpp`
+provides the same `NodeInputs<T...>` member used by IntrinsicNode and FuncNode.
+It retains operand handles, registers reverse edges and unregisters them on
+destruction. Nodes that rewire operands must manage those edges explicitly:
+validate before registration, undo partial registration on failure, and detach
+before destroying or releasing operands. Reverse edges borrow the dependent
+node; leaving one registered after destruction would leave a dangling pointer.
+Every successful registration owns one edge, even when operands alias; each
+removal releases one edge. Nodes cannot be copied or moved. Expr and Param
+handles remain copyable and retain the same shared node.
+
+```cpp
+#include <math/graph_node.hpp>
+
+void inspect(const std::shared_ptr<const math::GraphNode> &node) {
+  auto description = node->describe();
+  auto operands = node->get_children();
+  // Inspection does not evaluate the node or change its CPU cache.
+}
+```
+
+CPU evaluation retains its dirty-state cache: parameter updates invalidate
+dependents, stopping at nodes that are already dirty. Mutation, evaluation and
+inspection of a shared graph require external synchronization between threads.
+
+CUDA lowering will build its own DAG of backend operations, such as cuBLAS
+matmul, cuTENSOR contraction and register casts. The Expr graph supplies the
+operation semantics, types and dependencies at compilation. The compiled
+callable retains that topology and accepts runtime input values on each call.
+Later `track()`/`untrack()` rewiring takes effect after explicit recompilation.
+Input shape checks and specialization belong to the compiled callable. This
+model needs no backend result cache or graph revision counters.
+
+NVCC compiles `cuda_ext/project` separately. Its `.cu` files can include the
+shared headers, but must not receive STL-based graph objects from the libc++
+build: NVCC 13.3 does not support modules or libc++ on Linux x86. Kernel launchers
+receive buffers, dimensions and operation arguments through C entry points.
+Those entry points are `noexcept`; neither STL objects nor C++ exceptions may
+cross this boundary. On Linux the NVCC library embeds and hides its host C++
+runtime, avoiding system library search paths in the Clang/libc++ process.
+Graph traversal and scheduling stay in the backend's
+ordinary `.cpp` code. The CUDA subproject uses C++23 with NVCC 13.3 and later,
+or C++20 with NVCC 12–13.2; `CMAKE_CUDA_STANDARD` can select C++20 explicitly.
+The shared graph headers need C++20, and their NVCC test always uses that standard.
+
+The math test executable includes the host graph tests, without a toolkit or
+GPU. They exercise live
+Expr/Param access from headers and header-defined computation nodes composed
+into Expr. With CUDA enabled, `cuda_graph_headers` also checks native node
+construction and invalidation under NVCC, without launching a GPU kernel.
+
+`cuda_ext/host/snippets/dot.cpp` is a minimal interop example. It authors an Expr
+dot product, reads its MatMul descriptor and operand edges, and selects the
+precompiled kernel in `cuda_ext/project/dot.cu`. The callable accepts new tensor
+values on each invocation. Only contiguous float buffers, their length and an
+output pointer cross the C boundary; allocation, copies and synchronization
+stay inside the CUDA launcher. The single-block reduction is a sample kernel.
+
+CUDA defaults to `ENABLE_CUDA_EXT=AUTO`: CMake enables the extension when it
+finds a CUDA 12+ toolkit with NVCC on Linux or Windows. A GPU is only needed to
+run kernels. Use `-DENABLE_CUDA_EXT=OFF` to disable it, or `ON` to require it.
+Existing build directories keep their cached setting; switch them to automatic
+detection with `cmake --preset nix-dev -DENABLE_CUDA_EXT=AUTO`.
+
+Configure, build and run the dot example with:
+
+```sh
+nix develop -c just cuda-dot
+```
+
+Inside the dev shell, `just cuda-dot` is enough. The recipe requires CUDA and
+runs the `run_cuda_dot` CMake target. Set `CUDACXX` or `CUDAToolkit_ROOT` to select
+a toolkit; NVCC on `PATH` and standard install locations are also discovered.
+Set `CUDAHOSTCXX` to override NVCC's host compiler.
+
+The shell picks up an installed `/usr/local/cuda` toolkit. It uses NixOS's managed
+driver directory, detects WSL for its CUDA/DXCore directory, or discovers NVIDIA
+libraries through the host's library cache on other Linux systems. General
+system library directories stay out of Nix's search path. NVCC uses the system
+host compiler; the main project continues to use Clang/libc++.
+
+It prints matching CPU/CUDA results of 32 and 64 before and after a Param update.
+The sample and `cuda_dot_kernel` test return 77 when CUDA is unavailable, which
+CTest reports as skipped. Both build with the `tests` target when CUDA is
+enabled and run through CTest; the sample also belongs to the `snippets` target.
+
+## JIT/CUDA evaluation
+
+CPU evaluation still owns host memory. The shared graph interface provides
+inspection and CPU evaluation; CUDA lowering, execution and scheduling remain to
+be implemented. Keep ownership separate from the representation a backend
+evaluates:
 
 - Graph operations describe tensor values, element types, shapes, and axes.
   Construction has an intrinsic identity; future expression-level transpose,

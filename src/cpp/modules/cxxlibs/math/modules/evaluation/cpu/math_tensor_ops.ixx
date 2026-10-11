@@ -265,7 +265,7 @@ template <typename T>
 concept TensorOperand =
     TensorLike<T> || std::is_arithmetic_v<std::remove_cvref_t<T>>;
 template <typename A, typename B>
-concept EagerTensorOperands =
+concept TensorValueOperands =
     (TensorLike<A> || TensorLike<B>) && TensorOperand<A> && TensorOperand<B>;
 
 // Use the same scalar overloads for plain tensors and Expr/Param, including
@@ -598,25 +598,25 @@ auto broadcast_to(const Tensor<T, From...> &value, Sizes... sizes) {
 
 // Arithmetic operators are elementwise; matmul and contract perform reductions.
 template <typename A, typename B>
-  requires detail::EagerTensorOperands<A, B>
+  requires detail::TensorValueOperands<A, B>
 auto operator+(const A &a, const B &b) {
   return detail::map_binary(std::plus<>{}, a, b);
 }
 
 template <typename A, typename B>
-  requires detail::EagerTensorOperands<A, B>
+  requires detail::TensorValueOperands<A, B>
 auto operator-(const A &a, const B &b) {
   return detail::map_binary(std::minus<>{}, a, b);
 }
 
 template <typename A, typename B>
-  requires detail::EagerTensorOperands<A, B>
+  requires detail::TensorValueOperands<A, B>
 auto operator*(const A &a, const B &b) {
   return detail::map_binary(std::multiplies<>{}, a, b);
 }
 
 template <typename A, typename B>
-  requires detail::EagerTensorOperands<A, B>
+  requires detail::TensorValueOperands<A, B>
 auto operator/(const A &a, const B &b) {
   return detail::map_binary(std::divides<>{}, a, b);
 }
@@ -678,25 +678,25 @@ template <TensorLike T> auto abs(const T &value) {
 }
 
 template <typename A, typename B>
-  requires detail::EagerTensorOperands<A, B>
+  requires detail::TensorValueOperands<A, B>
 auto atan2(const A &a, const B &b) {
   return detail::map_binary(detail::scalar_atan2{}, a, b);
 }
 
 template <typename A, typename B>
-  requires detail::EagerTensorOperands<A, B>
+  requires detail::TensorValueOperands<A, B>
 auto pow(const A &a, const B &b) {
   return detail::map_binary(detail::scalar_pow{}, a, b);
 }
 
 template <typename A, typename B>
-  requires detail::EagerTensorOperands<A, B>
+  requires detail::TensorValueOperands<A, B>
 auto min(const A &a, const B &b) {
   return detail::map_binary(detail::scalar_min{}, a, b);
 }
 
 template <typename A, typename B>
-  requires detail::EagerTensorOperands<A, B>
+  requires detail::TensorValueOperands<A, B>
 auto max(const A &a, const B &b) {
   return detail::map_binary(detail::scalar_max{}, a, b);
 }

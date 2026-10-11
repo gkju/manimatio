@@ -12,53 +12,7 @@ module;
 export module math:nodes;
 import :ast;
 import :node_desc;
-
-namespace math::detail {
-// Keep dependency registration and operand order identical for both node kinds.
-template <typename... Args> class NodeInputs {
-  std::tuple<std::shared_ptr<ComputationNode<Args>>...> nodes;
-  const GraphNode *owner;
-
-public:
-  NodeInputs(const GraphNode *owner,
-             std::tuple<std::shared_ptr<ComputationNode<Args>>...> nodes)
-      : nodes(std::move(nodes)), owner(owner) {
-    std::apply(
-        [&](const auto &...node) {
-          if (!(static_cast<bool>(node) && ...))
-            throw std::invalid_argument("Null expression operand");
-          try {
-            (node->add_dependent(owner), ...);
-          } catch (...) {
-            (node->remove_dependent(owner), ...);
-            throw;
-          }
-        },
-        this->nodes);
-  }
-  NodeInputs(const NodeInputs &) = delete;
-  NodeInputs &operator=(const NodeInputs &) = delete;
-  ~NodeInputs() {
-    std::apply(
-        [&](const auto &...node) { (node->remove_dependent(owner), ...); },
-        nodes);
-  }
-  auto children() const {
-    return std::apply(
-        [](const auto &...node) {
-          return std::vector<std::shared_ptr<const GraphNode>>{node...};
-        },
-        nodes);
-  }
-  template <typename F> auto evaluate(F &&function) const {
-    return std::apply(
-        [&](const auto &...node) {
-          return std::invoke(std::forward<F>(function), node->evaluate()...);
-        },
-        nodes);
-  }
-};
-} // namespace math::detail
+import :intrinsic;
 
 export namespace math {
 
@@ -181,21 +135,20 @@ public:
 
 template <IntrinsicOpType Op, typename R, typename... Args>
 class IntrinsicNode : public ComputationNode<R> {
-  Intrinsic<Op, R(Args...)> implementation;
-  detail::NodeInputs<Args...> inputs;
+  using Implementation = Intrinsic<Op, R(Args...)>;
+  Implementation implementation;
+  NodeInputs<Args...> inputs;
 
 public:
   static_assert(
-      std::same_as<R, std::invoke_result_t<const Intrinsic<Op, R(Args...)> &,
-                                           const Args &...>>,
+      std::same_as<
+          R, std::invoke_result_t<const Implementation &, const Args &...>>,
       "Intrinsic implementation must return its declared result type");
   static_assert(
       (
-          !requires(Intrinsic<Op, R(Args...)> &op) { op.attributes(); } &&
-          !requires(Intrinsic<Op, R(Args...)> &&op) {
-            std::move(op).attributes();
-          }) ||
-          requires(const Intrinsic<Op, R(Args...)> &op) {
+          !requires(Implementation &op) { op.attributes(); } &&
+          !requires(Implementation &&op) { std::move(op).attributes(); }) ||
+          requires(const Implementation &op) {
             { op.attributes() } -> std::convertible_to<IntrinsicAttributes>;
           },
       "Intrinsic attributes() must be const and return IntrinsicAttributes");
@@ -209,13 +162,14 @@ public:
 
   // Supplied values bypass dependency traversal and leave the node cache alone.
   R invoke(const Args &...values) const {
-    if constexpr (Intrinsic<Op, R(Args...)>::supported)
+    if constexpr (Implementation::supported)
       return implementation(values...);
     else
       throw UnsupportedIntrinsic(Op);
   }
   R compute() const override {
-    if constexpr (Intrinsic<Op, R(Args...)>::supported)
+    // Reject unsupported signatures before running any input callbacks.
+    if constexpr (Implementation::supported)
       return inputs.evaluate(
           [this](const Args &...values) { return invoke(values...); });
     else
@@ -230,7 +184,7 @@ public:
     if constexpr (requires { implementation.attributes(); })
       attributes = implementation.attributes();
     CapabilitySet capabilities;
-    if constexpr (Intrinsic<Op, R(Args...)>::supported)
+    if constexpr (Implementation::supported)
       capabilities = {Backend::Cpu};
     return {type_descriptor<R>(), IntrinsicDesc{Op, std::move(attributes)},
             capabilities};
@@ -240,7 +194,7 @@ public:
 template <typename R, typename F, typename... Args>
 class FuncNode : public ComputationNode<R> {
   F func;
-  detail::NodeInputs<Args...> inputs;
+  NodeInputs<Args...> inputs;
 
 public:
   FuncNode(F f, std::tuple<std::shared_ptr<ComputationNode<Args>>...> args)

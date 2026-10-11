@@ -69,6 +69,41 @@
               # Keep the Rust CXX bridge on the same C++ ABI as the compiler.
               export CXXSTDLIB="c++"
 
+              # NVCC uses the system toolkit and host compiler in its sub-build.
+              if ! command -v nvcc >/dev/null 2>&1 && [ -x /usr/local/cuda/bin/nvcc ]; then
+                export PATH="/usr/local/cuda/bin:$PATH"
+              fi
+              if [ -x /usr/bin/g++ ]; then
+                export CUDAHOSTCXX="''${CUDAHOSTCXX:-/usr/bin/g++}"
+              fi
+
+              # Nix's loader does not read the host's driver library cache.
+              cuda_driver_dir=/run/opengl-driver/lib
+              if [ ! -e "$cuda_driver_dir/libcuda.so.1" ]; then
+                # WSL's CUDA driver also loads DXCore from its driver directory.
+                case "$(uname -r)" in
+                  *[Mm]icrosoft*) cuda_driver_dir=/usr/lib/wsl/lib ;;
+                esac
+              fi
+              if [ ! -e "$cuda_driver_dir/libcuda.so.1" ] && [ -x /sbin/ldconfig ]; then
+                cuda_driver_dir="$PWD/.direnv/cuda-driver"
+                mkdir -p "$cuda_driver_dir"
+                case "$(uname -m)" in
+                  x86_64) cuda_host_arch_tag=x86-64 ;;
+                  aarch64) cuda_host_arch_tag=AArch64 ;;
+                  *) cuda_host_arch_tag=unsupported ;;
+                esac
+                # Expose only native NVIDIA libraries, never the host libc/libstdc++.
+                /sbin/ldconfig -p | awk -v arch="$cuda_host_arch_tag" '
+                  $1 ~ /^lib(cuda[.]so|nvidia-)/ && index($0, arch) { print $1, $NF }
+                ' | while read -r cuda_soname cuda_library; do
+                  ln -sfn "$cuda_library" "$cuda_driver_dir/$cuda_soname"
+                done
+              fi
+              if [ -e "$cuda_driver_dir/libcuda.so.1" ]; then
+                export LD_LIBRARY_PATH="$cuda_driver_dir''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              fi
+
               if [ ! -f "$VCPKG_ROOT/bootstrap-vcpkg.sh" ]; then
                 echo "ERROR: $VCPKG_ROOT/bootstrap-vcpkg.sh not found."
                 echo "Did you forget to checkout the vcpkg submodule?"
