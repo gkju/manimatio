@@ -16,8 +16,6 @@ public:
 
 /*
 
-this is deprecated now. let animator just be a param
-
 The Animator simply holds a time series of values to which to set ParamNode
 to as the scene progresses. For Tensors we can tabulate such animations directly
 and for arbitrary types we can store type erased lambdas/std::fns

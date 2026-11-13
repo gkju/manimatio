@@ -57,4 +57,4 @@ modules-build:
     cmake --build --preset {{preset}} --target cxxlibs
 
 watch-modules:
-    watchexec --watch src/cpp/modules/cxxlibs --exts ixx,cppm,mpp,h,hpp --debounce 500ms --restart -- just modules-build
+    watchexec --watch src/cpp/cxxlibs --exts ixx,cppm,mpp,h,hpp --debounce 500ms --restart -- just modules-build

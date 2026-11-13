@@ -11,7 +11,7 @@ module;
 #include <variant>
 #include <vector>
 
-export module smodel:render;
+export module smodel:render_desc;
 
 export import math;
 import :obj;

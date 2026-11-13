@@ -88,7 +88,7 @@ target_link_libraries(app PRIVATE
 # CXX modules
 # -----------------------
 include(${CMAKE_SOURCE_DIR}/cmake/LoadCxxLibs.cmake)
-load_cxxlibs("${CMAKE_SOURCE_DIR}/src/cpp/modules/cxxlibs")
+load_cxxlibs("${CMAKE_SOURCE_DIR}/src/cpp/cxxlibs")
 
 get_property(_cxxlibs GLOBAL PROPERTY AUTO_CXXLIB_TARGETS)
 if(_cxxlibs)
@@ -122,7 +122,7 @@ elseif(APPLE OR NOT CUDAToolkit_FOUND OR NOT CUDAToolkit_NVCC_EXECUTABLE)
   message(STATUS "CUDA extension unavailable; building without CUDA")
 else()
   message(STATUS "CUDA extension enabled (NVCC ${CUDAToolkit_VERSION})")
-  add_subdirectory(src/cpp/modules/cuda_ext/host_link)
+  add_subdirectory(src/cpp/cuda_ext/host_link)
   target_link_libraries(app PRIVATE cuda_ext_host)
   copy_cuda_runtime(app)
   target_compile_definitions(app PRIVATE ENABLE_CUDA_EXT=1)
@@ -134,7 +134,7 @@ else()
   endif()
 endif()
 # Graph inspection and authoring use the main C++ compiler and standard library.
-add_subdirectory(src/cpp/modules/cuda_ext/host)
+add_subdirectory(src/cpp/cuda_ext/host)
 
 # -----------------------
 # Optional nanobind Python extension
