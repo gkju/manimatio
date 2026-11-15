@@ -1,4 +1,3 @@
-#include "rust_bridge/lib.h"
 #include <OpenImageIO/imageio.h>
 #include <algorithm>
 #include <cstring>
@@ -7,7 +6,10 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
+
+import gfx;
 
 using namespace OIIO;
 namespace fs = std::filesystem;
@@ -41,11 +43,11 @@ void calculate_offsets(int img_w, int img_h, int canvas_w, int canvas_h,
 
 // Places a bounded mono SDF onto a fixed sized canvas.
 // Out-of-bounds areas are given a large positive distance.
-std::vector<float> align_mono_sdf(const RasterResultF32 &res, int canvas_w,
-                                  int canvas_h, Align align) {
+std::vector<float> align_mono_sdf(const gfx::esdt::DistanceField &distances,
+                                  int canvas_w, int canvas_h, Align align) {
   std::vector<float> canvas(canvas_w * canvas_h, 1000.0f);
-  int img_w = res.width;
-  int img_h = res.height;
+  int img_w = distances.extent(1);
+  int img_h = distances.extent(0);
   int ox, oy;
   calculate_offsets(img_w, img_h, canvas_w, canvas_h, align, ox, oy);
 
@@ -55,44 +57,31 @@ std::vector<float> align_mono_sdf(const RasterResultF32 &res, int canvas_w,
       int iy = cy - oy;
 
       if (ix >= 0 && ix < img_w && iy >= 0 && iy < img_h) {
-        canvas[cy * canvas_w + cx] = res.data[iy * img_w + ix];
+        canvas[cy * canvas_w + cx] = distances[iy, ix];
       }
     }
   }
   return canvas;
 }
 
-// Places a bounded color SDF onto a fixed sized canvas.
-// Out-of-bounds areas are transparent with a large positive distance.
-std::vector<float> align_color_sdf(const RasterResultF32 &res, int canvas_w,
-                                   int canvas_h, Align align) {
-  std::vector<float> canvas(canvas_w * canvas_h * 4, 0.0f);
-  int img_w = res.width;
-  int img_h = res.height;
+// Place the color field independently of its distance field.
+gfx::Image<gfx::encodings::SRGB>
+align_colors(const gfx::Image<gfx::encodings::SRGB> &colors, int canvas_w,
+             int canvas_h, Align align) {
+  gfx::Framebuffer<gfx::encodings::SRGB> canvas(canvas_w, canvas_h);
+  int img_w = colors.width();
+  int img_h = colors.height();
   int ox, oy;
   calculate_offsets(img_w, img_h, canvas_w, canvas_h, align, ox, oy);
-
-  for (int i = 0; i < canvas_w * canvas_h; ++i) {
-    canvas[i * 4 + 3] = 1000.0f;
-  }
-
   for (int cy = 0; cy < canvas_h; ++cy) {
     for (int cx = 0; cx < canvas_w; ++cx) {
       int ix = cx - ox;
       int iy = cy - oy;
-
-      if (ix >= 0 && ix < img_w && iy >= 0 && iy < img_h) {
-        int img_idx = (iy * img_w + ix) * 4;
-        int c_idx = (cy * canvas_w + cx) * 4;
-
-        canvas[c_idx + 0] = res.data[img_idx + 0];
-        canvas[c_idx + 1] = res.data[img_idx + 1];
-        canvas[c_idx + 2] = res.data[img_idx + 2];
-        canvas[c_idx + 3] = res.data[img_idx + 3];
-      }
+      if (ix >= 0 && ix < img_w && iy >= 0 && iy < img_h)
+        canvas[cy, cx] = colors[iy, ix];
     }
   }
-  return canvas;
+  return std::move(canvas).freeze();
 }
 
 int main() {
@@ -117,22 +106,32 @@ int main() {
       "#set page(width: auto, height: auto, margin: 40pt)\n"
       "#text(size: 80pt, weight: \"bold\", fill: black)[C++]";
 
-  auto sdf_raw_A = render_typst_to_sdf_f32(typst_A_mono, target_dpi);
-  if (!sdf_raw_A.error.empty()) {
-    std::cerr << "SDF A Error: " << std::string(sdf_raw_A.error) << std::endl;
+  auto raster_mono_A = gfx::typst(typst_A_mono).dpi(target_dpi).rgba();
+  if (!raster_mono_A) {
+    std::cerr << raster_mono_A.error().message << std::endl;
+    return 1;
+  }
+  auto sdf_raw_A = gfx::esdt::alpha_sdf(*raster_mono_A);
+  if (!sdf_raw_A) {
+    std::cerr << "SDF A Error: " << sdf_raw_A.error() << std::endl;
     return 1;
   }
 
-  auto sdf_raw_B = render_typst_to_sdf_f32(typst_B_mono, target_dpi);
-  if (!sdf_raw_B.error.empty()) {
-    std::cerr << "SDF B Error: " << std::string(sdf_raw_B.error) << std::endl;
+  auto raster_mono_B = gfx::typst(typst_B_mono).dpi(target_dpi).rgba();
+  if (!raster_mono_B) {
+    std::cerr << raster_mono_B.error().message << std::endl;
+    return 1;
+  }
+  auto sdf_raw_B = gfx::esdt::alpha_sdf(*raster_mono_B);
+  if (!sdf_raw_B) {
+    std::cerr << "SDF B Error: " << sdf_raw_B.error() << std::endl;
     return 1;
   }
 
   auto sdf_mono_A =
-      align_mono_sdf(sdf_raw_A, CANVAS_W, CANVAS_H, Align::Center);
+      align_mono_sdf(*sdf_raw_A, CANVAS_W, CANVAS_H, Align::Center);
   auto sdf_mono_B =
-      align_mono_sdf(sdf_raw_B, CANVAS_W, CANVAS_H, Align::Center);
+      align_mono_sdf(*sdf_raw_B, CANVAS_W, CANVAS_H, Align::Center);
 
   size_t np_mono = CANVAS_W * CANVAS_H;
   std::vector<uint8_t> frame_buffer_mono(np_mono);
@@ -183,24 +182,39 @@ int main() {
 })
 )";
 
-  auto raw_color_A = render_typst_to_rgba_esdt_f32(typst_A_color, target_dpi);
-  if (!raw_color_A.error.empty()) {
-    std::cerr << "Color SDF A Error: " << std::string(raw_color_A.error)
+  auto raster_color_A = gfx::typst(typst_A_color).dpi(target_dpi).rgba();
+  auto raster_color_B = gfx::typst(typst_B_color).dpi(target_dpi).rgba();
+  if (!raster_color_A || !raster_color_B) {
+    std::cerr << (!raster_color_A ? raster_color_A.error().message
+                                  : raster_color_B.error().message)
               << std::endl;
     return 1;
   }
-
-  auto raw_color_B = render_typst_to_rgba_esdt_f32(typst_B_color, target_dpi);
-  if (!raw_color_B.error.empty()) {
-    std::cerr << "Color SDF B Error: " << std::string(raw_color_B.error)
-              << std::endl;
-    return 1;
+  auto distances_A = gfx::esdt::distance_transform(*raster_color_A);
+  auto distances_B = gfx::esdt::distance_transform(*raster_color_B);
+  for (const auto *distances : {&distances_A, &distances_B}) {
+    if (!*distances) {
+      std::cerr << distances->error() << std::endl;
+      return 1;
+    }
+  }
+  auto colors_A = gfx::esdt::propagate_colors(*raster_color_A, *distances_A);
+  auto colors_B = gfx::esdt::propagate_colors(*raster_color_B, *distances_B);
+  for (const auto *colors : {&colors_A, &colors_B}) {
+    if (!*colors) {
+      std::cerr << colors->error() << std::endl;
+      return 1;
+    }
   }
 
   auto sdf_color_A =
-      align_color_sdf(raw_color_A, CANVAS_W, CANVAS_H, Align::Center);
+      align_mono_sdf(distances_A->distances, CANVAS_W, CANVAS_H, Align::Center);
   auto sdf_color_B =
-      align_color_sdf(raw_color_B, CANVAS_W, CANVAS_H, Align::Center);
+      align_mono_sdf(distances_B->distances, CANVAS_W, CANVAS_H, Align::Center);
+  auto canvas_color_A =
+      align_colors(*colors_A, CANVAS_W, CANVAS_H, Align::Center);
+  auto canvas_color_B =
+      align_colors(*colors_B, CANVAS_W, CANVAS_H, Align::Center);
 
   size_t np_color = CANVAS_W * CANVAS_H;
   std::vector<uint8_t> frame_buffer_color(np_color * 4);
@@ -212,22 +226,17 @@ int main() {
     for (size_t p = 0; p < np_color; ++p) {
       size_t p4 = p * 4;
 
-      float r_A = sdf_color_A[p4 + 0];
-      float g_A = sdf_color_A[p4 + 1];
-      float b_A = sdf_color_A[p4 + 2];
-      float d_A = sdf_color_A[p4 + 3];
-
-      float r_B = sdf_color_B[p4 + 0];
-      float g_B = sdf_color_B[p4 + 1];
-      float b_B = sdf_color_B[p4 + 2];
-      float d_B = sdf_color_B[p4 + 3];
+      const auto color_A = canvas_color_A[p / CANVAS_W, p % CANVAS_W];
+      const auto color_B = canvas_color_B[p / CANVAS_W, p % CANVAS_W];
+      float d_A = sdf_color_A[p];
+      float d_B = sdf_color_B[p];
 
       float d_blend = d_A * (1.0f - smooth_t) + d_B * smooth_t;
       float alpha = std::clamp(0.5f - (d_blend / crisp_aa_width), 0.0f, 1.0f);
 
-      float r_blend = r_A * (1.0f - smooth_t) + r_B * smooth_t;
-      float g_blend = g_A * (1.0f - smooth_t) + g_B * smooth_t;
-      float b_blend = b_A * (1.0f - smooth_t) + b_B * smooth_t;
+      float r_blend = color_A[0] * (1.0f - smooth_t) + color_B[0] * smooth_t;
+      float g_blend = color_A[1] * (1.0f - smooth_t) + color_B[1] * smooth_t;
+      float b_blend = color_A[2] * (1.0f - smooth_t) + color_B[2] * smooth_t;
 
       float rp = r_blend * alpha;
       float gp = g_blend * alpha;

@@ -812,3 +812,45 @@ TEST_CASE("Opaque invocation preserves value category and cache ownership",
   REQUIRE(expression.evaluate() == "next!");
   REQUIRE(text.get() == "next");
 }
+
+TEST_CASE("Value casts share matching nodes and distinguish scalar from "
+          "element casts",
+          "[math][intrinsics][cast]") {
+  math::Param<float> scalar{2};
+  REQUIRE(math::cast<float>(scalar).get_node() == scalar.get_node());
+  REQUIRE(math::astype<float>(scalar).get_node() == scalar.get_node());
+  const auto wider = math::cast<double>(scalar);
+  STATIC_REQUIRE(std::is_same_v<decltype(wider), const math::Expr<double>>);
+  REQUIRE(wider.evaluate() == 2);
+  scalar = 3;
+  REQUIRE(wider.evaluate() == 3);
+
+  math::Param<math::Tensor<float>> rank_zero{math::Tensor<float>{{4}}};
+  auto value = math::cast<float>(rank_zero);
+  auto elements = math::astype<double>(rank_zero);
+  STATIC_REQUIRE(std::is_same_v<decltype(value), math::Expr<float>>);
+  STATIC_REQUIRE(
+      std::is_same_v<decltype(elements), math::Expr<math::Tensor<double>>>);
+  REQUIRE(value.evaluate() == 4);
+  auto array = math::tensor<float>({rank_zero, scalar});
+  REQUIRE(array.evaluate()[0] == 4);
+  REQUIRE(array.evaluate()[1] == 3);
+}
+
+TEST_CASE("Tensor construction intrinsics can return inline matrices",
+          "[math][intrinsics][tensor]") {
+  using Matrix = math::Matrix<double, 2, 2>;
+  using Build = math::Intrinsic<Op::TensorConstruct,
+                                Matrix(double, double, double, double)>;
+  STATIC_REQUIRE(Build::supported);
+  math::Param<double> value{2};
+  auto matrix =
+      math::make_intrinsic(Build{Matrix::Shape{}}, value, 0.0, 0.0, value);
+  STATIC_REQUIRE(std::is_same_v<decltype(matrix), math::Expr<Matrix>>);
+  REQUIRE(matrix.evaluate()[0, 0] == 2);
+  REQUIRE(matrix.evaluate()[1, 1] == 2);
+  value = 5;
+  REQUIRE(matrix.evaluate()[0, 0] == 5);
+  REQUIRE(matrix.evaluate()[1, 1] == 5);
+  REQUIRE(intrinsic(matrix).op == Op::TensorConstruct);
+}

@@ -173,6 +173,11 @@ comparing. Two `short` operands therefore return `short`, while `short + short`
 returns `int`. Mixed signed/unsigned inputs follow that common type's comparison
 rules; cast explicitly if a different comparison type is needed.
 
+`cast<R>(value)` converts the entire value to `R`; matching Expr/Param types
+reuse their node. `astype<T>(tensor_expr)` converts tensor elements instead.
+For example, casting an Expr of a rank-zero tensor to float unwraps its scalar,
+whereas `astype<float>` retains the rank-zero tensor. Plain `cast` uses static_cast.
+
 `astype<T>(value)` explicitly converts each element using `static_cast<T>`,
 preserving the logical shape. `Vec`/`Matrix` results keep inline storage;
 other readers produce an owning `Tensor`. `Expr`/`Param` inputs return

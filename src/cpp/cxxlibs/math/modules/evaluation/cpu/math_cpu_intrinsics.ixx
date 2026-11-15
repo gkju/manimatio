@@ -4,6 +4,7 @@ module;
 #include <array>
 #include <concepts>
 #include <functional>
+#include <mdspan>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -146,24 +147,35 @@ public:
   }
 };
 
-template <typename T, std::size_t... E, typename... A>
-class Intrinsic<IntrinsicOpType::TensorConstruct, Tensor<T, E...>(A...)> {
-  typename Tensor<T, E...>::Shape shape;
+template <typename R, typename... A>
+  requires(detail::is_tensor<R> || detail::is_inline<R>)
+class Intrinsic<IntrinsicOpType::TensorConstruct, R(A...)> {
+  typename R::Shape shape;
+  using T = typename R::value_type;
 
 public:
-  static constexpr bool supported = (std::convertible_to<const A &, T> && ...);
-  explicit Intrinsic(typename Tensor<T, E...>::Shape shape) : shape(shape) {
+  static constexpr bool supported =
+      (std::convertible_to<const A &, T> && ...) &&
+      (R::Shape::rank_dynamic() != 0 ||
+       detail::element_count(typename R::Shape{}) == sizeof...(A));
+  explicit Intrinsic(typename R::Shape shape) : shape(shape) {
     if (detail::element_count(shape) != sizeof...(A))
       throw std::invalid_argument(
           "Tensor initializer count does not match its shape");
   }
-  Tensor<T, E...> operator()(const A &...items) const {
+  R operator()(const A &...items) const {
     if constexpr (supported) {
       std::array<T, sizeof...(A)> converted_elements{static_cast<T>(items)...};
-      MutableTensor<T, E...> output(shape);
-      std::copy(converted_elements.begin(), converted_elements.end(),
-                output.view().data_handle());
-      return std::move(output).freeze();
+      if constexpr (detail::is_inline<R>) {
+        return R{converted_elements};
+      } else {
+        return [&]<std::size_t... E>(std::extents<std::size_t, E...>) {
+          MutableTensor<T, E...> output(shape);
+          std::copy(converted_elements.begin(), converted_elements.end(),
+                    output.view().data_handle());
+          return std::move(output).freeze();
+        }(shape);
+      }
     } else {
       throw UnsupportedIntrinsic(IntrinsicOpType::TensorConstruct);
     }

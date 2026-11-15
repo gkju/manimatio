@@ -176,7 +176,19 @@ auto max(const A &a, const A &b)
   return make_intrinsic<IntrinsicOpType::Max>(a, b);
 }
 
-// Scalar and tensor casts both record their destination explicitly.
+// Convert the whole value; astype below converts tensor elements.
+template <typename R, typename A>
+  requires(!IsExpr<A> && requires(const A &a) { static_cast<R>(a); })
+constexpr auto cast(const A &a) {
+  return static_cast<R>(a);
+}
+template <typename R, IsExpr A> auto cast(const A &a) {
+  if constexpr (std::same_as<R, expr_value_t<A>>)
+    return Expr<R>{a.get_node()};
+  else
+    return make_intrinsic<IntrinsicOpType::Cast, R>(a);
+}
+
 template <typename R, IsExpr A>
   requires((!TensorLike<expr_value_t<A>> &&
             requires(const expr_value_t<A> &a) { static_cast<R>(a); }) ||
@@ -186,9 +198,9 @@ auto astype(const A &a) {
   if constexpr (TensorLike<expr_value_t<A>>) {
     using Result =
         decltype(math::astype<R>(std::declval<const expr_value_t<A> &>()));
-    return make_intrinsic<IntrinsicOpType::Cast, Result>(a);
+    return math::cast<Result>(a);
   } else {
-    return make_intrinsic<IntrinsicOpType::Cast, R>(a);
+    return math::cast<R>(a);
   }
 }
 } // namespace math

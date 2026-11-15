@@ -21,16 +21,7 @@ template <typename T> struct tensor_entry : Expr<T> {
 
   template <IsExpr V>
     requires std::convertible_to<const expr_value_t<V> &, T>
-  tensor_entry(const V &value) : Expr<T>(convert(value)) {}
-
-private:
-  // Reuse matching nodes; cast other Expr/Param value types during evaluation.
-  template <IsExpr V> static Expr<T> convert(const V &value) {
-    if constexpr (std::same_as<expr_value_t<V>, T>)
-      return Expr<T>(value.get_node());
-    else
-      return math::make_intrinsic<IntrinsicOpType::Cast, T>(value);
-  }
+  tensor_entry(const V &value) : Expr<T>(math::cast<T>(value)) {}
 };
 
 // Read a flat row-major entry by descending arrays. This avoids pointer

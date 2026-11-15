@@ -17,12 +17,12 @@ TEST_CASE("Spatial defaults", "[smodel][spatial]") {
   for (std::size_t row = 0; row < 4; ++row) {
     for (std::size_t column = 0; column < 4; ++column) {
       const auto expected = row == column ? 1.0 : 0.0;
-      REQUIRE(transform(row, column) == expected);
+      REQUIRE(transform[row, column] == expected);
     }
   }
 
-  transform(1, 2) = 3.0;
-  REQUIRE(transform(1, 2) == 3.0);
+  transform[1, 2] = 3.0;
+  REQUIRE(transform[1, 2] == 3.0);
 
   Frame frame;
   REQUIRE(frame.rect.center[0] == 0.0);
@@ -49,8 +49,7 @@ TEST_CASE("Camera defaults", "[smodel][camera]") {
 
   const auto &perspective =
       std::get<PerspectiveProjection>(camera_3d.projection);
-  REQUIRE(perspective.vertical_fov ==
-          Catch::Approx(std::numbers::pi / 4.0));
+  REQUIRE(perspective.vertical_fov == Catch::Approx(std::numbers::pi / 4.0));
   REQUIRE(perspective.near_clip == Catch::Approx(0.01));
   REQUIRE(perspective.far_clip == Catch::Approx(1000.0));
 

@@ -2,6 +2,7 @@ export module smodel;
 
 export import :obj;
 export import :spatial;
+export import :layout;
 export import :sobj;
 export import :sobj.primitives;
 export import :sobj.typst;
