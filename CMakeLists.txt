@@ -6,6 +6,7 @@ endif()
 # Project setup
 # -----------------------
 project(manimatio LANGUAGES C CXX)
+find_package(OpenColorIO 2.5 CONFIG REQUIRED)
 find_package(OpenImageIO CONFIG REQUIRED)
 find_package(stduuid CONFIG REQUIRED)
 

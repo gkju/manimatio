@@ -26,10 +26,19 @@ auto image = std::move(frame).freeze();
 
 All colors have four floating-point components, RGBA. Raw component construction
 means the values are already in the specified encoding. Explicit converting
-constructors handle transfer functions, primary/white-point conversion and alpha
-association. Linear and sRGB conversions retain negative and above-one values.
-AP1 uses ACES white; Rec.709, Display P3 and Rec.2020 use D65. White-point changes
-use Bradford adaptation.
+constructors use OpenColorIO for transfer functions and primary/white-point
+conversion. Our wrapper handles alpha association. Linear and sRGB conversions
+retain negative and above-one values. AP1 uses ACES white; Rec.709, Display P3 and
+Rec.2020 use D65.
+
+Primary conversions use OCIO's bundled
+`cg-config-v4.0.0_aces-v2.0_ocio-v2.5`. The config is explicit, so the `OCIO`
+environment variable does not change the meaning of a typed color. sRGB uses
+OCIO's mirrored-negative curve and PQ uses its built-in ST-2084 transforms.
+Processors are cached and reused, with lossless optimization settings. OCIO
+evaluates RGB in float32 even for `Color<encoding, double>`; double storage does
+not imply double-precision color conversion. Alpha bypasses OCIO, and copies
+within the same encoding retain the storage type's precision.
 
 Scene and display colors cannot be converted by these constructors. Neither can
 relative and absolute luminance. Those transitions need an explicit view/output
@@ -74,11 +83,11 @@ be used after `freeze()`. Exchange pixels with `using std::swap; swap(a, b)` or
 `std::ranges::swap`. Qualified `std::swap` is disabled for the borrowing proxy:
 its temporary would alias an input instead of retaining a pixel value.
 
-Color reference data:
+Color references:
+[OCIO processors](https://opencolorio.readthedocs.io/en/v2.5.1/api/processors.html),
 [ACEScg](https://docs.acescentral.com/encodings/acescg/),
 [CSS Color](https://www.w3.org/TR/css-color-4/),
-[PQ](https://www.w3.org/TR/css-color-hdr-1/),
-[Bradford coefficients](https://github.com/colour-science/colour/blob/develop/colour/adaptation/datasets/cat.py).
+[PQ](https://www.w3.org/TR/css-color-hdr-1/).
 
 ## Coordinates and layout
 

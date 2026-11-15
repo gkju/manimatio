@@ -1,5 +1,6 @@
-import math;
 #include <print>
+
+import math;
 
 int main() {
   {

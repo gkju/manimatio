@@ -104,7 +104,7 @@ TEST_CASE("PQ conversion uses absolute luminance without hidden tone mapping",
   const PQ encoded{luminance};
   REQUIRE(encoded[0] == Catch::Approx(0.5080784215));
   REQUIRE(encoded[1] == Catch::Approx(1.0));
-  REQUIRE(encoded[2] == Catch::Approx(7.3095590258e-7));
+  REQUIRE(encoded[2] == Catch::Approx(7.3095590258e-7).margin(1e-10));
   REQUIRE(encoded[3] == 0.5);
   const Linear decoded{encoded};
   REQUIRE(decoded[0] == Catch::Approx(100.0));
@@ -144,6 +144,7 @@ TEST_CASE(
               Channel>;
     for (int step = 1; step <= 1000; ++step) {
       const PQ original{1, 1, 1, Channel(step) / 1000};
+      INFO("alpha = " << original[3]);
       const PQ restored{Associated{original}};
       REQUIRE(restored[0] == Catch::Approx(1.0).margin(1e-6));
     }
@@ -179,5 +180,28 @@ TEST_CASE("Encoded alpha changes do not round-trip the transfer curve",
   for (auto channel : {0, 1, 2}) {
     REQUIRE(associated[channel] == original[channel] * 0.5);
     REQUIRE(restored[channel] == original[channel]);
+  }
+}
+
+TEST_CASE("Nonlinear primary conversions retain associated RGB and alpha",
+          "[gfx][color]") {
+  constexpr ColorEncoding linear_p3{
+      RgbSpace::DisplayP3, TransferFunction::Linear, ColorReference::Display,
+      LuminanceUnit::Relative, AlphaMode::PremultipliedLinear};
+  constexpr auto encoded_rec709 =
+      encodings::SRGB.with_alpha(AlphaMode::PremultipliedLinear);
+
+  for (double alpha : {0.0, 0.123456789012345, 0.5, 1.0}) {
+    INFO("alpha = " << alpha);
+    const Color<linear_p3, double> original{2, -0.2, 0.5, alpha};
+    const Color<encoded_rec709, double> converted{original};
+    const Color<linear_p3, double> restored{converted};
+    REQUIRE(converted[0] > 1.0);
+    REQUIRE(converted[1] < 0.0);
+    for (auto channel : {0, 1, 2})
+      REQUIRE(restored[channel] ==
+              Catch::Approx(original[channel]).margin(2e-6));
+    REQUIRE(converted[3] == alpha);
+    REQUIRE(restored[3] == alpha);
   }
 }
