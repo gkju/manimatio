@@ -1,20 +1,8 @@
-//! ESDT/SDF generation for alpha and RGBA inputs.
-//!
-//! Color convention summary:
-//! - `compute_rgba_esdt*` expects **premultiplied RGBA8** input (e.g. from `resvg/tiny-skia`).
-//! - Internally, RGB is converted into a **straight-color spill field** using only trusted
-//!   near-solid seeds, then propagated across transparent space.
-//! - `compute_rgba_esdt` returns RGBA8 where:
-//!     - RGB = straight propagated color field
-//!     - A   = SDF remapped to 0..255 using `spread`
-//! - `compute_rgba_esdt_f32` returns packed `[R, G, B, signed_distance]` per pixel where:
-//!     - RGB = straight propagated color field in 0..1
-//!     - D   = signed distance in pixels (positive outside, negative inside)
-//!
-//! Note: The returned RGB is for SDF reconstruction/morphing, not directly a display-ready
-//! premultiplied image. If compositing into a premultiplied pipeline, premultiply at the end.
+//! Extended signed distance transform of raster coverage.
+//! Distances are in pixels, negative inside and positive outside.
+//! Coverage stays floating-point; colors never cross this interface.
 
-pub type Float = f32; // | f64
+pub type Float = f32;
 
 pub struct EsdtCoreResult {
     pub sdf: Vec<Float>,
@@ -22,7 +10,7 @@ pub struct EsdtCoreResult {
     pub yo: Vec<Float>,
 }
 
-pub fn compute_esdt_core(width: usize, height: usize, data: &[u8]) -> EsdtCoreResult {
+pub fn compute_esdt_core(width: usize, height: usize, data: &[Float]) -> EsdtCoreResult {
     let np = width * height;
     let mut xo = vec![0.0 as Float; np];
     let mut yo = vec![0.0 as Float; np];
@@ -35,10 +23,10 @@ pub fn compute_esdt_core(width: usize, height: usize, data: &[u8]) -> EsdtCoreRe
     for y in 0..height {
         for x in 0..width {
             let a = data[y * width + x];
-            if a == 0 { continue; }
+            if a == 0.0 { continue; }
             
             let i = y * width + x;
-            if a >= 254 {
+            if a >= 1.0 {
                 outer[i] = false;
                 inner[i] = true;
             } else {
@@ -50,7 +38,7 @@ pub fn compute_esdt_core(width: usize, height: usize, data: &[u8]) -> EsdtCoreRe
 
     let get_data = |x: isize, y: isize| -> Float {
         if x >= 0 && (x as usize) < width && y >= 0 && (y as usize) < height {
-            (data[y as usize * width + x as usize] as Float) / 255.0
+            data[y as usize * width + x as usize]
         } else {
             0.0
         }
@@ -161,7 +149,7 @@ pub fn compute_esdt_core(width: usize, height: usize, data: &[u8]) -> EsdtCoreRe
     EsdtCoreResult { sdf: out, xo, yo }
 }
 
-pub fn compute_sdf(width: usize, height: usize, data: &[u8]) -> Vec<Float> {
+pub fn compute_sdf(width: usize, height: usize, data: &[Float]) -> Vec<Float> {
     compute_esdt_core(width, height, data).sdf
 }
 
@@ -303,211 +291,73 @@ fn esdt1d(
     }
 }
 
-#[inline]
-fn copy_rgb_at(rgb: &[u8], idx: usize, out: &mut [u8], out_i4: usize) {
-    let s3 = idx * 3;
-    out[out_i4 + 0] = rgb[s3 + 0];
-    out[out_i4 + 1] = rgb[s3 + 1];
-    out[out_i4 + 2] = rgb[s3 + 2];
+// Extend source pixel indices instead of colors. Covered pixels keep their own
+// index, so translucent RGB cannot be overwritten by a neighboring opaque seed.
+pub fn color_sources(
+    width: usize,
+    height: usize,
+    alpha: &[Float],
+    core: &EsdtCoreResult,
+) -> Vec<usize> {
+    let mut seeds: Vec<usize> = alpha
+        .iter()
+        .enumerate()
+        .map(|(i, &coverage)| if coverage > 0.0 { i } else { usize::MAX })
+        .collect();
+    for row in 0..height {
+        fill_seed_line(&mut seeds, row * width, 1, width);
+    }
+    for column in 0..width {
+        fill_seed_line(&mut seeds, column, width, height);
+    }
+    let mut sources = seeds.clone();
+    for row in 0..height {
+        for column in 0..width {
+            let i = row * width + column;
+            if alpha[i] > 0.0 {
+                sources[i] = i;
+            } else {
+                let x = (column as Float + core.xo[i])
+                    .round()
+                    .clamp(0.0, (width - 1) as Float) as usize;
+                let y = (row as Float + core.yo[i])
+                    .round()
+                    .clamp(0.0, (height - 1) as Float) as usize;
+                sources[i] = seeds[y * width + x];
+            }
+        }
+    }
+    sources
 }
 
-// Fill color field from seeded pixels only (separable nearest fill: rows, then cols).
-fn fill_seed_field(width: usize, height: usize, seed_rgb: &mut [u8], seed_mask: &mut [u8]) {
-    for y in 0..height {
-        fill_seed_field_1d(seed_rgb, seed_mask, y * width, 1, width);
-    }
-    for x in 0..width {
-        fill_seed_field_1d(seed_rgb, seed_mask, x, width, height);
-    }
-}
-
-fn fill_seed_field_1d(
-    seed_rgb: &mut [u8],
-    seed_mask: &mut [u8],
-    offset: usize,
-    stride: usize,
-    length: usize,
-) {
-    let mut s: isize = -1;
-
-    for i in 0..length {
-        let idx = offset + stride * i;
-        if seed_mask[idx] != 0 {
-            if s < (i as isize - 1) {
-                if s == -1 {
-                    // Fill left/start gap with this seed.
-                    fill_seed_span(seed_rgb, seed_mask, offset, stride, i, 0);
+// Row/column extension supplies a covered pixel at each sampled boundary point.
+fn fill_seed_line(seeds: &mut [usize], offset: usize, stride: usize, length: usize) {
+    let mut previous = None;
+    for position in 0..length {
+        let source = seeds[offset + position * stride];
+        if source == usize::MAX {
+            continue;
+        }
+        if let Some(left) = previous {
+            let left_source = seeds[offset + left * stride];
+            for gap in left + 1..position {
+                seeds[offset + gap * stride] = if gap - left <= position - gap {
+                    left_source
                 } else {
-                    // Split the gap at midpoint between previous seed and this seed.
-                    let su = s as usize;
-                    let m = (su + i) / 2;
-                    fill_seed_span(seed_rgb, seed_mask, offset, stride, su, m);
-                    fill_seed_span(seed_rgb, seed_mask, offset, stride, i, m);
-                }
+                    source
+                };
             }
-            s = i as isize;
-        }
-    }
-
-    // Fill trailing gap to the end.
-    if s >= 0 && (s as usize) < length - 1 {
-        fill_seed_span(seed_rgb, seed_mask, offset, stride, s as usize, length - 1);
-    }
-}
-
-fn fill_seed_span(
-    seed_rgb: &mut [u8],
-    seed_mask: &mut [u8],
-    offset: usize,
-    stride: usize,
-    from: usize,
-    to: usize,
-) {
-    let src = offset + stride * from;
-    let src3 = src * 3;
-    let r = seed_rgb[src3 + 0];
-    let g = seed_rgb[src3 + 1];
-    let b = seed_rgb[src3 + 2];
-
-    if from <= to {
-        for i in from..=to {
-            let idx = offset + stride * i;
-            let d3 = idx * 3;
-            seed_rgb[d3 + 0] = r;
-            seed_rgb[d3 + 1] = g;
-            seed_rgb[d3 + 2] = b;
-            seed_mask[idx] = 255;
-        }
-    } else {
-        for i in (to..=from).rev() {
-            let idx = offset + stride * i;
-            let d3 = idx * 3;
-            seed_rgb[d3 + 0] = r;
-            seed_rgb[d3 + 1] = g;
-            seed_rgb[d3 + 2] = b;
-            seed_mask[idx] = 255;
-        }
-    }
-}
-
-pub fn propagate_rgba_colors(
-    width: usize,
-    height: usize,
-    rgba: &[u8],
-    xo: &[Float],
-    yo: &[Float],
-) -> Vec<u8> {
-    let np = width * height;
-    let mut out_rgba = vec![0u8; np * 4];
-
-    // Strict Acko-style seeding for premultiplied renderer output:
-    // only near-solid pixels are trusted as color sources.
-    const SEED_ALPHA_MIN: u8 = 250;
-
-    // Seed field (RGB only) + occupancy mask used for separable fill.
-    let mut seed_rgb = vec![0u8; np * 3];
-    let mut seed_mask = vec![0u8; np];
-
-    // Pass 1a: seed ONLY from trusted near-solid pixels.
-    let mut any_seed = false;
-    for i in 0..np {
-        let i4 = i * 4;
-        if rgba[i4 + 3] >= SEED_ALPHA_MIN {
-            let d3 = i * 3;
-            seed_rgb[d3 + 0] = rgba[i4 + 0];
-            seed_rgb[d3 + 1] = rgba[i4 + 1];
-            seed_rgb[d3 + 2] = rgba[i4 + 2];
-            seed_mask[i] = 255;
-            any_seed = true;
-        }
-    }
-
-    // Preserve original raster alpha here (caller may overwrite with SDF alpha later).
-    for i in 0..np {
-        out_rgba[i * 4 + 3] = rgba[i * 4 + 3];
-    }
-
-    // No trusted seeds at all (e.g. fully translucent-only content).
-    if !any_seed {
-        return out_rgba; // RGB stays zero
-    }
-
-    // Pass 1b: fill/spill seed colors across the whole image (Acko-style separable fill).
-    fill_seed_field(width, height, &mut seed_rgb, &mut seed_mask);
-
-    // Pass 2: map each pixel to its nearest boundary location using ESDT and sample the filled field.
-    for y in 0..height {
-        for x in 0..width {
-            let i = y * width + x;
-            let i4 = i * 4;
-
-            // Preserve exact trusted seed colors for seed pixels (avoids unnecessary remap on interiors).
-            if rgba[i4 + 3] >= SEED_ALPHA_MIN {
-                out_rgba[i4 + 0] = rgba[i4 + 0];
-                out_rgba[i4 + 1] = rgba[i4 + 1];
-                out_rgba[i4 + 2] = rgba[i4 + 2];
-                continue;
+        } else {
+            for gap in 0..position {
+                seeds[offset + gap * stride] = source;
             }
-
-            let sx = (x as Float + xo[i]).round() as isize;
-            let sy = (y as Float + yo[i]).round() as isize;
-
-            let sx = sx.clamp(0, width as isize - 1) as usize;
-            let sy = sy.clamp(0, height as isize - 1) as usize;
-            let si = sy * width + sx;
-
-            copy_rgb_at(&seed_rgb, si, &mut out_rgba, i4);
+        }
+        previous = Some(position);
+    }
+    if let Some(last) = previous {
+        let source = seeds[offset + last * stride];
+        for gap in last + 1..length {
+            seeds[offset + gap * stride] = source;
         }
     }
-
-    out_rgba
-}
-
-pub fn compute_rgba_esdt(
-    width: usize,
-    height: usize,
-    rgba: &[u8],
-    spread: Float,
-) -> Vec<u8> {
-    let np = width * height;
-    let mut alpha_chan = vec![0u8; np];
-    for i in 0..np {
-        alpha_chan[i] = rgba[i * 4 + 3];
-    }
-
-    let core = compute_esdt_core(width, height, &alpha_chan);
-    let mut out_rgba = propagate_rgba_colors(width, height, rgba, &core.xo, &core.yo);
-
-    for i in 0..np {
-        let dist = core.sdf[i];
-        let norm = 0.5 - 0.5 * (dist / spread);
-        let a = (norm * 255.0).clamp(0.0, 255.0) as u8;
-        out_rgba[i * 4 + 3] = a;
-    }
-
-    out_rgba
-}
-
-pub fn compute_rgba_esdt_f32(
-    width: usize,
-    height: usize,
-    rgba: &[u8],
-) -> Vec<f32> {
-    let np = width * height;
-    let mut alpha_chan = vec![0u8; np];
-    for i in 0..np {
-        alpha_chan[i] = rgba[i * 4 + 3];
-    }
-
-    let core = compute_esdt_core(width, height, &alpha_chan);
-    let propagated = propagate_rgba_colors(width, height, rgba, &core.xo, &core.yo);
-
-    let mut out = Vec::with_capacity(np * 4);
-    for i in 0..np {
-        out.push(propagated[i * 4] as f32 / 255.0);
-        out.push(propagated[i * 4 + 1] as f32 / 255.0);
-        out.push(propagated[i * 4 + 2] as f32 / 255.0);
-        out.push(core.sdf[i]);
-    }
-    out
 }

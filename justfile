@@ -36,6 +36,11 @@ snippet module name:
     cmake --build --preset {{preset}} --target snippet_cxxlib_{{module}}_{{name}}
     ./{{build_dir}}/snippets/snippet_cxxlib_{{module}}_{{name}}
 
+# Configure CUDA, then build and run the Expr dot product example
+cuda-dot:
+    cmake --preset {{preset}} -DENABLE_CUDA_EXT=ON
+    cmake --build --preset {{preset}} --target run_cuda_dot
+
 # Reconfigure the CMake project
 reconfigure:
     cmake --preset {{preset}}
@@ -52,4 +57,4 @@ modules-build:
     cmake --build --preset {{preset}} --target cxxlibs
 
 watch-modules:
-    watchexec --watch src/cpp/modules/cxxlibs --exts ixx,cppm,mpp --debounce 500ms --restart -- just modules-build
+    watchexec --watch src/cpp/cxxlibs --exts ixx,cppm,mpp,h,hpp --debounce 500ms --restart -- just modules-build

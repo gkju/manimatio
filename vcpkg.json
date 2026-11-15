@@ -2,6 +2,7 @@
   "name": "manimatio",
   "version": "0.0.1",
   "dependencies": [
+    "opencolorio",
     "openimageio",
     "stduuid"
   ]

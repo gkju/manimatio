@@ -1,4 +1,7 @@
 function(add_cxx_tests lib_target dir)
+  if(NOT BUILD_TESTING)
+    return()
+  endif()
   set(tests_dir "${dir}/tests")
   
   # Check if the tests/ directory exists
