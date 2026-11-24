@@ -5,9 +5,9 @@ module;
 export module smodel:sobj.typst;
 
 import :sobj;
-import math;
-import gfx;
+import :spatial;
+import :transformable;
 
 export namespace smodel {
-class TypstObj : public SObj {};
+class TypstObj : public CapSet<TypstObj, Transform>, public Transformable {};
 } // namespace smodel

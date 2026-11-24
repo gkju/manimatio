@@ -4,6 +4,7 @@ export import :obj;
 export import :spatial;
 export import :layout;
 export import :sobj;
+export import :transformable;
 export import :sobj.primitives;
 export import :sobj.typst;
 export import :render_desc;

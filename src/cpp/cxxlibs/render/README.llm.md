@@ -24,7 +24,7 @@ frame[0, 0] = gfx::Color<pixel_encoding>{highlight};
 auto image = std::move(frame).freeze();
 ```
 
-All colors have four floating-point components, RGBA. Raw component construction
+All colors store RGBA in a `math::Vec<Channel, 4>`. Raw component construction
 means the values are already in the specified encoding. Explicit converting
 constructors use OpenColorIO for transfer functions and primary/white-point
 conversion. Our wrapper handles alpha association. Linear and sRGB conversions
@@ -89,6 +89,62 @@ Color references:
 [CSS Color](https://www.w3.org/TR/css-color-4/),
 [PQ](https://www.w3.org/TR/css-color-hdr-1/).
 
+## Object capabilities
+
+`SObj` retains object identity. `get_capability<Transform>()` returns an optional
+`Expr<Transform>` mapping local coordinates to global coordinates. Resolve it
+when preparing a render/export descriptor and retain the expression; reading a
+position or evaluating a frame then needs no capability lookup.
+
+`Circle`, `Square`, and `TypstObj` inherit `CapSet<ConcreteType, Transform>` and
+`Transformable`. `CapSet` builds a shared getter table and presence bitset from
+its list of core capabilities. Queries through `SObj` use this table; only the
+existing destructor is virtual. An object supplies
+`capability(std::type_identity<Transform>) const`, either itself or through the
+default `Transformable` implementation. The capability contract fixes the return
+type, not the implementation.
+
+The template belongs on concrete object declarations. `Derived` lets each getter
+call that object's implementation, and the remaining template arguments name
+its core capabilities. `Scene::objects` stores `shared_ptr<SObj>`, so renderers
+and exporters can query a mixed collection through the same `SObj` API without
+knowing any object's concrete type or capability pack. Runtime extensions remain
+per-object registrations and do not need a new `CapSet` instantiation.
+
+```cpp
+math::Param<double> angle{0};
+auto parent = std::make_shared<smodel::Circle>();
+parent->translate(4, 0, 0);
+smodel::Square square;
+square.set_parent(parent).translate(2, 0, 0).rotate_z(angle).scale(0.5);
+auto placement = *square.get_capability<smodel::Transform>();
+angle = 0.7;
+auto matrix = placement.evaluate();
+```
+
+`Transformable` stores a local-to-parent `Expr<Transform>`. Translation uses
+parent axes; rotation and uniform scaling use local axes. `set_transform` replaces
+the local expression. `set_parent` preserves that expression, so world placement
+may change; passing `nullptr` removes the parent. A child retains its parent,
+cycles are rejected, and a parent must supply a transform. The default provider
+composes `parent_world * local` without evaluating either expression. Graphs
+already captured by descriptors retain their old topology after reparenting or
+other authoring changes: rebuild descriptors then. Updating a captured `Param`
+continues to invalidate and update its dependent expressions normally.
+
+`capabilities()` lists names and `std::type_index` return types without calling
+providers. `has_capability<Transform>()` uses the core bitset. Runtime extensions
+use `provide_capability("plugin.name", callback)` and named `get_capability`,
+which returns `optional<any>`. An explicit `CapabilityDescription` plus an
+`any`-returning callback supports registration when the value type is known at
+runtime. Providers must return that declared type, and replacement cannot change
+it. The `smodel.*` namespace is reserved for core capabilities.
+
+A C++ extension can specialize `CapabilityTraits<MyCapability>` with `name` and
+`value_type` to use typed `get_capability<MyCapability>()`. Named extensions use
+an `unordered_map`; core queries use fixed slots. Python bindings and SDF payload
+contracts are deferred; neither requires a second object hierarchy.
+
 ## Coordinates and layout
 
 World space is right-handed and Z-up, with XY as the ground plane. Camera-local
@@ -128,6 +184,18 @@ in the graph. Matrix construction uses inline storage, and each factory shares
 its repeated zero/one constants. Transform descriptors expose their 4x4 double matrix, including a
 borrowed buffer view for constants. Evaluated transforms are the renderer values;
 building these expressions does not evaluate their inputs.
+
+`LocalCoordinates` and `GlobalCoordinates` are distinct position types wrapping
+`Vec3`; converting between them requires a transform. `to_global(transform, p)`
+and `to_local(transform, p)` accept plain values or Expr/Param inputs, as do the
+matching `Transformable` methods. Local coordinates refer to the object/frame
+used for the conversion; their type does not distinguish individual objects.
+Directions still use the explicit `Transform::direction` operation.
+
+Forward coordinate expressions use casts, matrix products and the homogeneous
+divide. `Transform::inverse()` rejects singular or nonfinite inputs. For
+expressions, taking the inverse currently uses a CPU `apply` node, since there is
+no inverse intrinsic yet. Its operand remains visible to graph inspection.
 
 `Frame::rect` keeps the content's native coordinates; `Frame::transform` places
 them in world space. A frame can be a content placement or a layout target. It
@@ -221,6 +289,6 @@ Interactive rendering can instead use cached resolution tiers with hysteresis.
 This cache and resolution policy are not implemented yet.
 
 Spatial queries and `findparams(expr)` remain open. Transparency should allow
-continuation through further surfaces within a PBRT-style rendering model. The
-evaluated scene remains the shared input to rendering/export, with expression
-evaluation preceding it. The snapshot and query APIs will be designed together.
+continuation through further surfaces within a PBRT-style rendering model.
+Rendering and export will consume descriptors from the scene objects, resolving
+their supported capabilities during descriptor construction.

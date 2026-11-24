@@ -4,6 +4,7 @@ module;
 #include <concepts>
 #include <cstddef>
 #include <numbers>
+#include <stdexcept>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -14,18 +15,63 @@ import math;
 
 export namespace smodel {
 class Transform;
-}
+
+enum class CoordinateSpace { Local, Global };
+
+// Positions, not directions. Local coordinates belong to the object used to
+// convert them; the type does not identify a particular object.
+template <CoordinateSpace Space> struct Coordinates {
+  math::Vec3 value{};
+
+  constexpr Coordinates() = default;
+  constexpr Coordinates(double x, double y, double z) : value{{x, y, z}} {}
+  constexpr explicit Coordinates(math::Vec3 value) : value(value) {}
+  constexpr explicit operator math::Vec3() const { return value; }
+  constexpr double &operator[](std::size_t axis) & { return value[axis]; }
+  constexpr double operator[](std::size_t axis) const & { return value[axis]; }
+};
+
+using LocalCoordinates = Coordinates<CoordinateSpace::Local>;
+using GlobalCoordinates = Coordinates<CoordinateSpace::Global>;
+} // namespace smodel
 
 // Declare these before Expr<Transform> instantiates graph nodes below.
 export namespace math {
 template <> TypeDesc type_descriptor<smodel::Transform>();
 template <> ConstantView constant_view(const smodel::Transform &value);
+template <> TypeDesc type_descriptor<smodel::LocalCoordinates>();
+template <> TypeDesc type_descriptor<smodel::GlobalCoordinates>();
+template <> ConstantView constant_view(const smodel::LocalCoordinates &value);
+template <> ConstantView constant_view(const smodel::GlobalCoordinates &value);
 } // namespace math
 
 namespace smodel::detail {
 template <typename T>
 concept TransformScalar = std::convertible_to<math::expr_value_t<T>, double>;
 } // namespace smodel::detail
+
+namespace smodel::detail::homogeneous {
+// clang-format off
+inline constexpr math::Matrix4x4 identity{{
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1}};
+
+// (x, y, z) -> (x, y, z, 0). Add w_axis to represent a position.
+inline constexpr math::Matrix<double, 4, 3> append_zero_w{{
+    1, 0, 0,
+    0, 1, 0,
+    0, 0, 1,
+    0, 0, 0}};
+// clang-format on
+
+// (x, y, z, w) -> (x, y, z); division by w is a separate step.
+inline constexpr auto select_xyz = append_zero_w.transpose();
+
+// Dot with xyzw to select w; an outer product places a vector in column 3.
+inline constexpr math::Vec<double, 4> w_axis{{0, 0, 0, 1}};
+} // namespace smodel::detail::homogeneous
 
 export namespace smodel {
 struct Rect {
@@ -35,12 +81,7 @@ struct Rect {
 
 // Right-handed, column vectors: parent * local applies local first.
 class Transform {
-  // clang-format off
-  math::Matrix4x4 values_{{1.0, 0.0, 0.0, 0.0,
-                          0.0, 1.0, 0.0, 0.0,
-                          0.0, 0.0, 1.0, 0.0,
-                          0.0, 0.0, 0.0, 1.0}};
-  // clang-format on
+  math::Matrix4x4 values_ = detail::homogeneous::identity;
 
 public:
   constexpr Transform() = default;
@@ -119,6 +160,44 @@ public:
     return Transform{math::matmul(parent.values_, local.values_)};
   }
 
+  // Taking the inverse requires a finite, nonsingular matrix.
+  Transform inverse() const {
+    auto reduced = values_;
+    Transform inverse;
+    for (std::size_t row = 0; row < 4; ++row)
+      for (std::size_t column = 0; column < 4; ++column)
+        if (!std::isfinite(reduced[row, column]))
+          throw std::domain_error("Cannot invert a nonfinite transform");
+
+    for (std::size_t column = 0; column < 4; ++column) {
+      // Partial pivoting also handles projective matrices with a zero diagonal.
+      auto pivot_row = column;
+      for (std::size_t row = column + 1; row < 4; ++row)
+        if (std::abs(reduced[row, column]) >
+            std::abs(reduced[pivot_row, column]))
+          pivot_row = row;
+      const auto pivot = reduced[pivot_row, column];
+      if (pivot == 0)
+        throw std::domain_error("Cannot invert a singular transform");
+      for (std::size_t entry = 0; entry < 4; ++entry) {
+        std::swap(reduced[column, entry], reduced[pivot_row, entry]);
+        std::swap(inverse[column, entry], inverse[pivot_row, entry]);
+        reduced[column, entry] /= pivot;
+        inverse[column, entry] /= pivot;
+      }
+      for (std::size_t row = 0; row < 4; ++row) {
+        if (row == column)
+          continue;
+        const auto factor = reduced[row, column];
+        for (std::size_t entry = 0; entry < 4; ++entry) {
+          reduced[row, entry] -= factor * reduced[column, entry];
+          inverse[row, entry] -= factor * inverse[column, entry];
+        }
+      }
+    }
+    return inverse;
+  }
+
   // Keep w for clipping or points at infinity, before a perspective divide.
   math::Vec<double, 4> homogeneous(math::Vec<double, 4> value) const {
     return math::matmul(values_, value);
@@ -192,15 +271,13 @@ private:
 template <math::IsExpr V>
   requires std::same_as<math::expr_value_t<V>, math::Vec3>
 auto Transform::translation(const V &offset) {
-  // Embed XYZ in a homogeneous vector, then put it in the final matrix column.
-  const math::Matrix<double, 4, 3> embed{{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}};
-  const math::Vec<double, 4> last_column{{0, 0, 0, 1}};
+  const auto offset_xyzw =
+      math::matmul(detail::homogeneous::append_zero_w, offset);
   const auto translated_column =
       math::contract<std::index_sequence<>, std::index_sequence<>>(
-          math::matmul(embed, offset), last_column);
-  const Transform identity;
+          offset_xyzw, detail::homogeneous::w_axis);
   return math::make_intrinsic<math::IntrinsicOpType::Cast, Transform>(
-      identity.matrix() + translated_column);
+      detail::homogeneous::identity + translated_column);
 }
 
 } // namespace smodel
@@ -211,6 +288,22 @@ template <typename T> auto transform_matrix(const T &transform) {
     return math::astype<math::Matrix4x4>(transform);
   else
     return static_cast<math::Matrix4x4>(transform);
+}
+
+template <typename Output, typename T, typename Position>
+auto transform_position(const T &transform, const Position &position) {
+  if constexpr (!math::IsExpr<T> && !math::IsExpr<Position>) {
+    return Output{transform.point(position.value)};
+  } else {
+    const auto position_xyzw = math::matmul(homogeneous::append_zero_w,
+                                            math::cast<math::Vec3>(position)) +
+                               homogeneous::w_axis;
+    const auto transformed_xyzw =
+        math::matmul(transform_matrix(transform), position_xyzw);
+    const auto xyz = math::matmul(homogeneous::select_xyz, transformed_xyzw);
+    const auto w = math::matmul(homogeneous::w_axis, transformed_xyzw);
+    return math::cast<Output>(xyz / w);
+  }
 }
 } // namespace smodel::detail
 
@@ -226,6 +319,31 @@ auto operator*(const A &parent, const B &local) {
   return math::make_intrinsic<math::IntrinsicOpType::Cast, Transform>(
       math::matmul(detail::transform_matrix(parent),
                    detail::transform_matrix(local)));
+}
+
+template <typename T, typename Position>
+  requires(std::same_as<math::expr_value_t<T>, Transform> &&
+           std::same_as<math::expr_value_t<Position>, LocalCoordinates>)
+auto to_global(const T &local_to_global, const Position &position) {
+  return detail::transform_position<GlobalCoordinates>(local_to_global,
+                                                       position);
+}
+
+template <typename T, typename Position>
+  requires(std::same_as<math::expr_value_t<T>, Transform> &&
+           std::same_as<math::expr_value_t<Position>, GlobalCoordinates>)
+auto to_local(const T &local_to_global, const Position &position) {
+  if constexpr (math::IsExpr<T>) {
+    // There is no inverse intrinsic yet; keep its inputs observable in a CPU
+    // apply node. The point transform itself still uses numeric intrinsics.
+    const auto inverse = math::apply(
+        [](const Transform &transform) { return transform.inverse(); },
+        local_to_global);
+    return detail::transform_position<LocalCoordinates>(inverse, position);
+  } else {
+    return detail::transform_position<LocalCoordinates>(
+        local_to_global.inverse(), position);
+  }
 }
 
 // Rect is in local XY coordinates; the transform places it in world space.
@@ -278,5 +396,22 @@ template <> inline TypeDesc type_descriptor<smodel::Transform>() {
 }
 template <> inline ConstantView constant_view(const smodel::Transform &value) {
   return constant_view(value.matrix());
+}
+
+template <> inline TypeDesc type_descriptor<smodel::LocalCoordinates>() {
+  return {typeid(smodel::LocalCoordinates),
+          TensorType{ScalarKind::F64, {StaticDim{3}}}};
+}
+template <> inline TypeDesc type_descriptor<smodel::GlobalCoordinates>() {
+  return {typeid(smodel::GlobalCoordinates),
+          TensorType{ScalarKind::F64, {StaticDim{3}}}};
+}
+template <>
+inline ConstantView constant_view(const smodel::LocalCoordinates &value) {
+  return constant_view(value.value);
+}
+template <>
+inline ConstantView constant_view(const smodel::GlobalCoordinates &value) {
+  return constant_view(value.value);
 }
 } // namespace math
