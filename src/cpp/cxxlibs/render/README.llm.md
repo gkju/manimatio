@@ -91,25 +91,51 @@ Color references:
 
 ## Object capabilities
 
-`SObj` retains object identity. `get_capability<Transform>()` returns an optional
-`Expr<Transform>` mapping local coordinates to global coordinates. Resolve it
-when preparing a render/export descriptor and retain the expression; reading a
-position or evaluating a frame then needs no capability lookup.
+`SObj` retains object identity, the parent link and capability lookup. Transform
+state and composition belong to the optional transform capability, defined in
+`:transformable`. `get_capability<Transform>()` returns an optional
+`TransformFrames` containing the object's frame expressions:
+
+| Accessor | Mapping |
+| --- | --- |
+| `local_transform()` | Object-local to inherited parent frame |
+| `parent_world_transform()` | Inherited parent frame to world |
+| `world_transform()` | Object-local to world |
+
+Each accessor returns an `Expr<Transform>`. World is composed once as
+`parent_world * local`; subsequent reads retain that same graph. Parents without
+a transform capability contribute no spatial mapping: lookup walks to the nearest
+ancestor that provides one and uses its world expression. If no ancestor provides
+a transform, parent-world is identity and local/world share a node. Skipped
+parents retain their hierarchy links and do not gain a transform capability.
+The capability also supplies `to_global` and `to_local` for typed positions.
+Resolve it when preparing a render/export descriptor and retain its expressions;
+evaluating a frame then needs no capability lookup or cast to a particular
+provider class.
 
 `Circle`, `Square`, and `TypstObj` inherit `CapSet<ConcreteType, Transform>` and
-`Transformable`. `CapSet` builds a shared getter table and presence bitset from
+`Transformable`. These concrete types are final: the getter table dispatches to
+the type named in `CapSet`, so subclassing would not replace its providers.
+`CapSet` builds a shared getter table and presence bitset from
 its list of core capabilities. Queries through `SObj` use this table; only the
 existing destructor is virtual. An object supplies
 `capability(std::type_identity<Transform>) const`, either itself or through the
-default `Transformable` implementation. The capability contract fixes the return
-type, not the implementation.
+default `Transformable` implementation. Every provider returns `TransformFrames`;
+the contract fixes the available mappings, not how the object computes its local
+expression. The free helper `transform_frames(owner, local)` in `:transformable`
+applies the ancestor lookup and composes expressions while retaining parameter
+dependencies.
+Both default and custom providers can use it; `SObj` has no transform methods or
+dependency on the spatial module.
 
 The template belongs on concrete object declarations. `Derived` lets each getter
 call that object's implementation, and the remaining template arguments name
 its core capabilities. `Scene::objects` stores `shared_ptr<SObj>`, so renderers
 and exporters can query a mixed collection through the same `SObj` API without
 knowing any object's concrete type or capability pack. Runtime extensions remain
-per-object registrations and do not need a new `CapSet` instantiation.
+per-object registrations and do not need a new `CapSet` instantiation. An empty
+`CapSet<ConcreteType>` is valid; duplicate core slots are compile-time errors.
+`CapSet::provides_capability<C>` exposes the declared capabilities to constraints.
 
 ```cpp
 math::Param<double> angle{0};
@@ -119,18 +145,59 @@ smodel::Square square;
 square.set_parent(parent).translate(2, 0, 0).rotate_z(angle).scale(0.5);
 auto placement = *square.get_capability<smodel::Transform>();
 angle = 0.7;
-auto matrix = placement.evaluate();
+auto matrix = placement.world_transform().evaluate();
 ```
 
 `Transformable` stores a local-to-parent `Expr<Transform>`. Translation uses
 parent axes; rotation and uniform scaling use local axes. `set_transform` replaces
-the local expression. `set_parent` preserves that expression, so world placement
-may change; passing `nullptr` removes the parent. A child retains its parent,
-cycles are rejected, and a parent must supply a transform. The default provider
-composes `parent_world * local` without evaluating either expression. Graphs
-already captured by descriptors retain their old topology after reparenting or
-other authoring changes: rebuild descriptors then. Updating a captured `Param`
-continues to invalidate and update its dependent expressions normally.
+the local expression. Translation accepts plain values, Exprs and Params for
+x/y/z, and `set_transform` accepts an `Expr<Transform>`. The frame readers use
+the same stored expression and resolve the current parent chain.
+
+Objects using `Transformable` must register `Transform` in their `CapSet` and
+inherit its capability implementation unchanged. Overriding that provider with
+unrelated state while keeping the mixin's mutators is unsupported. For custom
+transform logic, inherit `CapSet<ConcreteType, Transform>` directly and supply
+the provider and authoring methods together. A member `Transformable` can also
+be used by forwarding its `frames(owner)`, as below.
+
+Transform expressions retain their matrix-product nodes even when both operands
+are constants. CPU evaluation caches values without rewriting the graph.
+Graph evaluation and ancestor lookup are recursive. Frame queries walk the
+current ancestry without a persistent per-object cache, including changes made
+by custom providers.
+
+The default provider can also be an object member:
+
+```cpp
+class ImageObject : public smodel::CapSet<ImageObject, smodel::Transform> {
+  smodel::Transformable placement;
+
+public:
+  smodel::TransformFrames
+  capability(std::type_identity<smodel::Transform>) const {
+    return placement.frames(*this);
+  }
+};
+```
+
+`SObj::set_parent` changes only the hierarchy; passing `nullptr` removes the
+parent. Any scene object may be a parent or child. A child retains its parent,
+and cycles are rejected even when none of the objects have transforms. For an
+object with a transform, reparenting preserves its local expression, so world
+placement may change. Graphs already captured by descriptors retain their old
+topology after reparenting or other authoring changes: resolve the capability
+again and rebuild descriptors then. Updating a captured `Param` continues to
+invalidate and update its dependent expressions normally.
+
+For a chain of transformable objects, these mappings correspond to ordinary
+object parenting in Blender: its
+[`matrix_local` and `matrix_world`](https://docs.blender.org/api/5.4/bpy.types.Object.html#bpy.types.Object.matrix_local)
+expose parent-relative and world transforms. Blender additionally stores
+[`matrix_parent_inverse`](https://developer.blender.org/docs/features/objects/transform/)
+as an offset set during parenting. It is not the parent's current world matrix
+or a continuously recomputed inverse. We do not yet implement that offset or
+Blender's constraints and bone-parenting rules.
 
 `capabilities()` lists names and `std::type_index` return types without calling
 providers. `has_capability<Transform>()` uses the core bitset. Runtime extensions
@@ -138,12 +205,52 @@ use `provide_capability("plugin.name", callback)` and named `get_capability`,
 which returns `optional<any>`. An explicit `CapabilityDescription` plus an
 `any`-returning callback supports registration when the value type is known at
 runtime. Providers must return that declared type, and replacement cannot change
-it. The `smodel.*` namespace is reserved for core capabilities.
+it. Callbacks returning `std::any` require the explicit description overload;
+the name-only overload infers a concrete return type. Extension listing order is
+unspecified. Empty functions and null function pointers are rejected at
+registration, including when replacing an existing provider. The `smodel.*`
+namespace is reserved for core capabilities.
 
 A C++ extension can specialize `CapabilityTraits<MyCapability>` with `name` and
 `value_type` to use typed `get_capability<MyCapability>()`. Named extensions use
-an `unordered_map`; core queries use fixed slots. Python bindings and SDF payload
-contracts are deferred; neither requires a second object hierarchy.
+an `unordered_map`; core queries use fixed slots. Typed lookup also checks the
+registered return type: a mismatch gives `false` from `has_capability` and an
+empty optional from `get_capability`, without calling the provider. Python
+bindings and SDF payload contracts are deferred; neither requires a second object
+hierarchy.
+
+## Future: object expressions (deferred)
+
+Objects could themselves be expressions, with their properties and parent object
+expression as operands. Authoring operations would derive new object expressions:
+translate, change a material, or attach to a different parent. `Param` would remain
+the explicit place for changing inputs or tracking a different expression.
+`ObjExpr` is a working name here, not an implemented type.
+
+The parent relation would be an actual graph dependency. A parent slot could use
+`parent.track(next_parent_expr)` to replace that dependency. The existing
+`ParamNode::track` already replaces operand edges, rejects cycles and invalidates
+dependents; expression evaluation already caches results. If each object's parent
+is an operand, hierarchy cycles are graph cycles, so this needs no separate
+parent-list type or cycle/invalidation system. Non-transformable parents would
+still be dependencies; only their spatial contribution would be skipped.
+
+An `Expr<SObj*>` alone does not establish this relationship: reading mutable
+fields through its pointer in a callback does not register those reads as graph
+edges. The object expression must depend on the property and parent expressions
+that determine its value. Whether that value is an evaluated object or an owning
+object handle, and how identity is preserved across derived expressions, remains
+to be decided.
+
+Renderers and exporters would consume the evaluated descriptions and capabilities.
+Keep capability inspection and numerical transform operations visible in the
+graph. CPU evaluation can follow changes made through `track`; compiled callables
+would retain the topology captured at compilation and need explicit recompilation
+after rewiring, as with other expression graphs.
+
+This is deferred. For now, objects retain ordinary parent links and optional
+capabilities. Captured `TransformFrames` follow their parameter inputs; hierarchy
+changes require querying the capability again and rebuilding descriptors.
 
 ## Coordinates and layout
 
@@ -178,12 +285,13 @@ smodel::Transform placement = animated.evaluate();
 
 Plain inputs produce a `Transform`; Expr/Param inputs produce an
 `Expr<Transform>`. Translation also accepts a `Vec3` or `Expr<Vec3>`. Expression
-factories retain the original parameter nodes, and composition records `MatMul`.
+factories retain the original parameter nodes, and composition of nonconstant
+expressions records `MatMul`.
 Scalar trigonometry, tensor construction and representation casts remain visible
 in the graph. Matrix construction uses inline storage, and each factory shares
 its repeated zero/one constants. Transform descriptors expose their 4x4 double matrix, including a
 borrowed buffer view for constants. Evaluated transforms are the renderer values;
-building these expressions does not evaluate their inputs.
+parameter-dependent inputs remain unevaluated during authoring.
 
 `LocalCoordinates` and `GlobalCoordinates` are distinct position types wrapping
 `Vec3`; converting between them requires a transform. `to_global(transform, p)`
@@ -193,8 +301,13 @@ used for the conversion; their type does not distinguish individual objects.
 Directions still use the explicit `Transform::direction` operation.
 
 Forward coordinate expressions use casts, matrix products and the homogeneous
-divide. `Transform::inverse()` rejects singular or nonfinite inputs. For
-expressions, taking the inverse currently uses a CPU `apply` node, since there is
+divide. `Transform::inverse()` delegates matrix computation to `math::inverse`.
+For affine matrices it takes the inverse of the 3x3 linear block, then computes
+the inverse translation as `-L^-1 * t`. Translation cannot make that linear block
+singular. The exact bottom row `[0, 0, 0, 1]` selects this path; projective matrices
+use the general 4x4 inverse. Singular/nonfinite matrices, unrepresentable results
+and numerically unreliable solves are rejected. For expressions, taking the
+inverse currently uses a CPU `apply` node, since there is
 no inverse intrinsic yet. Its operand remains visible to graph inspection.
 
 `Frame::rect` keeps the content's native coordinates; `Frame::transform` places

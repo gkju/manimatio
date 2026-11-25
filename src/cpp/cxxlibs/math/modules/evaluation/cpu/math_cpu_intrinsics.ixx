@@ -219,9 +219,8 @@ public:
         detail::static_shape<LeftShape>{}, detail::static_shape<RightShape>{},
         contracted_axes);
     for (std::size_t axis = 0; axis < output_sizes.size(); ++axis) {
-      auto declared_extent = Shape::static_extent(axis);
-      if (output_sizes[axis] != DynExtent && declared_extent != DynExtent &&
-          output_sizes[axis] != declared_extent)
+      if (!detail::static_extents_agree(output_sizes[axis],
+                                        Shape::static_extent(axis)))
         throw std::invalid_argument(
             "Contraction result disagrees with its static shape");
     }

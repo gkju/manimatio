@@ -9,5 +9,6 @@ import :spatial;
 import :transformable;
 
 export namespace smodel {
-class TypstObj : public CapSet<TypstObj, Transform>, public Transformable {};
+class TypstObj final : public CapSet<TypstObj, Transform>,
+                       public Transformable {};
 } // namespace smodel

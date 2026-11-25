@@ -22,8 +22,6 @@ module;
 export module smodel:sobj;
 
 import :util;
-import :spatial;
-import math;
 
 export namespace smodel {
 enum class CoreCapability : std::size_t { Transform };
@@ -32,19 +30,12 @@ enum class CoreCapability : std::size_t { Transform };
 // provider.
 template <typename Capability> struct CapabilityTraits;
 
-template <> struct CapabilityTraits<Transform> {
-  using value_type = math::Expr<Transform>;
-  static constexpr std::string_view name = "smodel.transform";
-  static constexpr auto core = CoreCapability::Transform;
-};
-
 struct CapabilityDescription {
   std::string name;
   std::type_index value_type;
 };
 
 class SObj;
-class Transformable;
 template <typename Derived, typename... Capabilities> class CapSet;
 } // namespace smodel
 
@@ -81,7 +72,6 @@ class SObj {
   std::unordered_map<std::string, std::shared_ptr<Extension>> extensions_;
 
   template <typename, typename...> friend class CapSet;
-  friend class Transformable;
 
   explicit SObj(const detail::CoreCapabilityTable &capabilities)
       : id(generate_uuid()), core_capabilities_(&capabilities) {}
@@ -91,16 +81,6 @@ class SObj {
       if (entry.get && entry.description.name == name)
         return &entry;
     return nullptr;
-  }
-
-  void set_parent_link(std::shared_ptr<const SObj> parent) {
-    if (parent && !parent->has_capability<Transform>())
-      throw std::invalid_argument("Parent has no transform capability");
-    for (auto ancestor = parent; ancestor; ancestor = ancestor->parent_) {
-      if (ancestor.get() == this)
-        throw std::invalid_argument("Object parenting would create a cycle");
-    }
-    parent_ = std::move(parent);
   }
 
 public:
@@ -113,6 +93,19 @@ public:
 
   const uuids::uuid &get_id() const { return id; }
   std::shared_ptr<const SObj> parent() const { return parent_; }
+
+  // Capabilities interpret the hierarchy; parenting itself only prevents
+  // cycles.
+  template <typename Self>
+  Self &set_parent(this Self &self, std::shared_ptr<const SObj> parent) {
+    auto &object = static_cast<SObj &>(self);
+    for (auto ancestor = parent; ancestor; ancestor = ancestor->parent_) {
+      if (ancestor.get() == &object)
+        throw std::invalid_argument("Object parenting would create a cycle");
+    }
+    object.parent_ = std::move(parent);
+    return self;
+  }
 
   auto core_capabilities() const { return core_capabilities_->present; }
 
@@ -150,16 +143,27 @@ public:
 
   template <typename Capability> bool has_capability() const {
     using Traits = CapabilityTraits<Capability>;
-    if constexpr (requires { Traits::core; })
-      return has_capability(Traits::core);
-    else
-      return has_capability(Traits::name);
+    const auto value_type =
+        std::type_index(typeid(typename Traits::value_type));
+    if constexpr (requires { Traits::core; }) {
+      return has_capability(Traits::core) &&
+             core_capabilities_->entries[static_cast<std::size_t>(Traits::core)]
+                     .description.value_type == value_type;
+    } else {
+      if (const auto *entry = find_core(Traits::name))
+        return entry->description.value_type == value_type;
+      const auto extension = extensions_.find(std::string(Traits::name));
+      return extension != extensions_.end() &&
+             extension->second->value_type == value_type;
+    }
   }
 
   template <typename Capability>
   auto get_capability() const
       -> std::optional<typename CapabilityTraits<Capability>::value_type> {
     using Traits = CapabilityTraits<Capability>;
+    if (!has_capability<Capability>())
+      return std::nullopt;
     auto value = [&] {
       if constexpr (requires { Traits::core; })
         return get_capability(Traits::core);
@@ -171,7 +175,7 @@ public:
     return std::any_cast<typename Traits::value_type>(std::move(*value));
   }
 
-  // Listing capabilities never calls a provider or evaluates an expression.
+  // Listing never calls providers. Named extensions have no defined order.
   std::vector<CapabilityDescription> capabilities() const {
     std::vector<CapabilityDescription> descriptions;
     for (const auto &entry : core_capabilities_->entries)
@@ -203,13 +207,13 @@ public:
   template <typename F>
     requires std::copy_constructible<F> && std::invocable<F &> &&
              std::copy_constructible<
-                 std::remove_cvref_t<std::invoke_result_t<F &>>>
+                 std::remove_cvref_t<std::invoke_result_t<F &>>> &&
+             (!std::same_as<std::remove_cvref_t<std::invoke_result_t<F &>>,
+                            std::any>)
   void provide_capability(std::string name, F provider) {
     using Value = std::remove_cvref_t<std::invoke_result_t<F &>>;
     provide_capability({std::move(name), typeid(Value)},
-                       [provider = std::move(provider)]() mutable -> std::any {
-                         return std::invoke(provider);
-                       });
+                       std::function<std::any()>{std::move(provider)});
   }
 };
 
@@ -220,32 +224,53 @@ inline SObj::~SObj() = default;
 // The mask and getter table come from the same list, with no virtual query.
 template <typename Derived, typename... Capabilities>
 class CapSet : public SObj {
+public:
+  template <typename Capability>
+  static constexpr bool provides_capability =
+      (std::same_as<Capability, Capabilities> || ...);
+
+private:
   friend Derived;
   CapSet() : SObj(table()) {}
+
+  static_assert(
+      [] {
+        std::array<bool, detail::core_capability_count> present{};
+        for (const auto index :
+             std::array<std::size_t, sizeof...(Capabilities)>{
+                 static_cast<std::size_t>(
+                     CapabilityTraits<Capabilities>::core)...}) {
+          if (index >= present.size() || present[index])
+            return false;
+          present[index] = true;
+        }
+        return true;
+      }(),
+      "CapSet requires distinct, valid core capabilities");
 
   static const detail::CoreCapabilityTable &table() {
     static const auto capabilities = [] {
       detail::CoreCapabilityTable table;
-      auto add = [&]<typename Capability>() {
-        using Traits = CapabilityTraits<Capability>;
-        constexpr auto index = static_cast<std::size_t>(Traits::core);
-        static_assert(index < detail::core_capability_count);
-        if (table.present.test(index))
-          throw std::logic_error("Duplicate core capability in CapSet");
-        table.present.set(index);
-        table.entries[index] = {
-            {std::string(Traits::name), typeid(typename Traits::value_type)},
-            [](const SObj &object) -> std::any {
-              const auto &derived = static_cast<const Derived &>(object);
-              using Value = decltype(derived.capability(
-                  std::type_identity<Capability>{}));
-              static_assert(std::same_as<std::remove_cvref_t<Value>,
-                                         typename Traits::value_type>,
-                            "Capability provider must match its declared type");
-              return derived.capability(std::type_identity<Capability>{});
-            }};
-      };
-      (add.template operator()<Capabilities>(), ...);
+      if constexpr (sizeof...(Capabilities) > 0) {
+        auto add = [&]<typename Capability>() {
+          using Traits = CapabilityTraits<Capability>;
+          constexpr auto index = static_cast<std::size_t>(Traits::core);
+          table.present.set(index);
+          table.entries[index] = {
+              {std::string(Traits::name), typeid(typename Traits::value_type)},
+              [](const SObj &object) -> std::any {
+                const auto &derived = static_cast<const Derived &>(object);
+                using Value = decltype(derived.capability(
+                    std::type_identity<Capability>{}));
+                static_assert(
+                    std::same_as<std::remove_cvref_t<Value>,
+                                 typename Traits::value_type>,
+                    "Capability provider must match its declared type");
+                return derived.capability(std::type_identity<Capability>{});
+              }};
+        };
+        (add.template operator()<Capabilities>(), ...);
+      }
       return table;
     }();
     return capabilities;

@@ -13,4 +13,5 @@ export import :tensor_ops;
 export import :tensor_exprops;
 export import :vec;
 export import :matrix;
+export import :linear_algebra;
 export namespace math {} // namespace math

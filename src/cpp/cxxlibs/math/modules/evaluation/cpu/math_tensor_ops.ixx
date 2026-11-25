@@ -334,9 +334,13 @@ concept ProductAccumulable =
     requires(sum_product_t<A, B> &sum, const element_t<A> &a,
              const element_t<B> &b) { sum += a * b; };
 
-// Dynamic contraction sizes are checked later, when values are available.
+// A dynamic extent can still match the other axis at evaluation.
+constexpr bool static_extents_agree(std::size_t a, std::size_t b) {
+  return a == DynExtent || b == DynExtent || a == b;
+}
+
 constexpr void check_static_contraction(std::size_t a, std::size_t b) {
-  if (a != DynExtent && b != DynExtent && a != b)
+  if (!static_extents_agree(a, b))
     throw std::invalid_argument("Incompatible static contraction dimensions");
 }
 

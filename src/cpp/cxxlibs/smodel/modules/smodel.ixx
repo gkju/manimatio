@@ -1,5 +1,6 @@
 export module smodel;
 
+export import :util;
 export import :obj;
 export import :spatial;
 export import :layout;

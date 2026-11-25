@@ -160,40 +160,31 @@ public:
     return Transform{math::matmul(parent.values_, local.values_)};
   }
 
-  // Taking the inverse requires a finite, nonsingular matrix.
   Transform inverse() const {
-    auto reduced = values_;
-    Transform inverse;
-    for (std::size_t row = 0; row < 4; ++row)
-      for (std::size_t column = 0; column < 4; ++column)
-        if (!std::isfinite(reduced[row, column]))
-          throw std::domain_error("Cannot invert a nonfinite transform");
+    if (values_[3, 0] != 0 || values_[3, 1] != 0 || values_[3, 2] != 0 ||
+        values_[3, 3] != 1)
+      return Transform{math::inverse(values_)};
 
-    for (std::size_t column = 0; column < 4; ++column) {
-      // Partial pivoting also handles projective matrices with a zero diagonal.
-      auto pivot_row = column;
-      for (std::size_t row = column + 1; row < 4; ++row)
-        if (std::abs(reduced[row, column]) >
-            std::abs(reduced[pivot_row, column]))
-          pivot_row = row;
-      const auto pivot = reduced[pivot_row, column];
-      if (pivot == 0)
-        throw std::domain_error("Cannot invert a singular transform");
-      for (std::size_t entry = 0; entry < 4; ++entry) {
-        std::swap(reduced[column, entry], reduced[pivot_row, entry]);
-        std::swap(inverse[column, entry], inverse[pivot_row, entry]);
-        reduced[column, entry] /= pivot;
-        inverse[column, entry] /= pivot;
-      }
-      for (std::size_t row = 0; row < 4; ++row) {
-        if (row == column)
-          continue;
-        const auto factor = reduced[row, column];
-        for (std::size_t entry = 0; entry < 4; ++entry) {
-          reduced[row, entry] -= factor * reduced[column, entry];
-          inverse[row, entry] -= factor * inverse[column, entry];
-        }
-      }
+    // For an affine transform L*x + t, the inverse maps y to L^-1*(y - t).
+    // Only the 3x3 linear part L needs a matrix solve.
+    math::Matrix<double, 3, 3> linear;
+    math::Vec3 translation;
+    for (std::size_t row = 0; row < 3; ++row) {
+      translation[row] = values_[row, 3];
+      if (!std::isfinite(translation[row]))
+        throw std::domain_error("Cannot invert a nonfinite transform");
+      for (std::size_t column = 0; column < 3; ++column)
+        linear[row, column] = values_[row, column];
+    }
+    const auto inverse_linear = math::inverse(linear);
+    const auto inverse_translation = math::matmul(inverse_linear, -translation);
+    Transform inverse;
+    for (std::size_t row = 0; row < 3; ++row) {
+      if (!std::isfinite(inverse_translation[row]))
+        throw std::domain_error("Transform inverse is not finite");
+      inverse[row, 3] = inverse_translation[row];
+      for (std::size_t column = 0; column < 3; ++column)
+        inverse[row, column] = inverse_linear[row, column];
     }
     return inverse;
   }
@@ -345,6 +336,40 @@ auto to_local(const T &local_to_global, const Position &position) {
         local_to_global.inverse(), position);
   }
 }
+
+// Retain these expressions in render/export descriptors. Reparenting requires
+// querying the capability again; Param updates still reach the captured graph.
+class TransformFrames {
+  math::Expr<Transform> local_;
+  math::Expr<Transform> parent_world_;
+  math::Expr<Transform> world_;
+
+public:
+  // Without a parent, local and world share the same expression node.
+  explicit TransformFrames(math::Expr<Transform> local)
+      : local_(std::move(local)), parent_world_(Transform{}), world_(local_) {}
+
+  TransformFrames(math::Expr<Transform> local,
+                  math::Expr<Transform> parent_world)
+      : local_(std::move(local)), parent_world_(std::move(parent_world)),
+        world_(parent_world_ * local_) {}
+
+  // Object-local -> parent, parent -> world, and object-local -> world.
+  math::Expr<Transform> local_transform() const { return local_; }
+  math::Expr<Transform> parent_world_transform() const { return parent_world_; }
+  math::Expr<Transform> world_transform() const { return world_; }
+
+  template <typename Position>
+    requires std::same_as<math::expr_value_t<Position>, LocalCoordinates>
+  auto to_global(const Position &position) const {
+    return smodel::to_global(world_, position);
+  }
+  template <typename Position>
+    requires std::same_as<math::expr_value_t<Position>, GlobalCoordinates>
+  auto to_local(const Position &position) const {
+    return smodel::to_local(world_, position);
+  }
+};
 
 // Rect is in local XY coordinates; the transform places it in world space.
 // A frame can also be a layout target. It does not imply clipping.

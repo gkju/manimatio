@@ -263,6 +263,33 @@ full contractions always return scalars. Static dimensions are preserved when
 determinable. Invalid static shapes fail compilation, dynamic mismatches throw
 `std::invalid_argument`, and size overflow throws `std::length_error`.
 
+## Matrix inverse
+
+`inverse(matrix)` accepts square rank-two `TensorLike` values with `float` or
+`double` elements. A `Matrix` produces another inline `Matrix`; other readers
+produce an owning `Tensor`, retaining static extents where available. Strided
+readers are copied by logical index, and the input is never modified.
+
+```cpp
+math::Matrix<double, 2, 2> matrix{{4, 7, 2, 6}};
+auto inverted = math::inverse(matrix);
+```
+
+The API lives in `compu/math_linear_algebra.ixx`. Its CPU implementation in
+`src/evaluation/cpu/linear_algebra.cpp` uses partial-pivoted LU and solves against
+the identity, with no external linear algebra dependency. Intermediate values
+use `long double` for extra precision and exponent range where available.
+Factoring the original rows preserves small terms that row scaling could erase.
+Both `matmul(matrix, inverted)` and `matmul(inverted, matrix)` are checked
+against the identity at the precision of the element type.
+
+Known unequal extents fail the overload constraint. When either axis
+is dynamic, unequal extents throw `std::invalid_argument` at the call.
+Singular or nonfinite inputs, unrepresentable results and numerically
+unreliable solves throw `std::domain_error`. The precision and range of the
+platform's intermediates can limit which matrices it can invert. The empty
+0-by-0 matrix has an empty inverse. The current API evaluates on the CPU.
+
 ## Tensor factories and Expr/Param
 
 The `tensor<T>` factory infers every static dimension of a C++ array of any rank.
@@ -320,6 +347,30 @@ retain their individual types; results follow the underlying operation's
 promotion rules. For example, `sin(Expr<int>)` produces `Expr<double>`, and a
 float expression multiplied by a double literal produces a double expression.
 Use `astype<T>(expr)` for an explicit scalar or tensor element conversion.
+
+## Expression assignment
+
+Assigning an `Expr<T>` rebinds that handle; it never changes the original node.
+Assigning a value creates a constant node, while assigning another expression
+shares that expression's node. Copies of the old handle and previously built
+expressions retain their original operands.
+
+```cpp
+math::Expr<double> x{2.0};
+auto saved = x;
+auto y = x * 3.0;
+x = 5.0;       // saved still evaluates to 2; y still evaluates to 6.
+x = x + 1.0;   // A new expression using the previous x; no cyclic dependency.
+```
+
+`Param<T>` deliberately has a different value-assignment contract: `p = value`
+and `p.set(value)` update the existing parameter node and invalidate dependents.
+
+Future loop builders should pass state fields to the body as `Expr` handles by
+value, even when the initial values come from Params. Local assignments rebind
+those handles; the returned tuple defines the next iteration's state. They must
+not mutate shared Params or rewrite existing expression nodes. Loop support is
+not implemented yet.
 
 ## Intrinsics and runtime inspection
 
