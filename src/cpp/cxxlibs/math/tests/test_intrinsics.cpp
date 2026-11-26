@@ -188,6 +188,9 @@ TEST_CASE("Mixed scalar expressions preserve promotion at every node",
   auto product = count * scale;
   auto widened = product + 0.25;
   auto sine = math::sin(count);
+  const auto hypotenuse = math::hypot(count, 4.);
+  REQUIRE(intrinsic(hypotenuse).op == Op::Hypot);
+  REQUIRE(hypotenuse.evaluate() == 5);
   auto difference = 7.5 - count;
   auto ratio = count / 2.0;
   STATIC_REQUIRE(std::same_as<decltype(product), math::Expr<float>>);

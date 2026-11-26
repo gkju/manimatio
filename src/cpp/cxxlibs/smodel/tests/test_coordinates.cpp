@@ -158,6 +158,10 @@ TEST_CASE("Affine inverse keeps translation out of the linear solve",
   const auto angle = std::numbers::pi / 4;
   const auto rotation = Transform::rotation_z(angle);
   for (const auto offset : {1e16, 1e200}) {
+    auto shear = Transform::translation(offset, 1, -offset);
+    shear[0, 1] = shear[0, 2] = -1;
+    REQUIRE(shear.inverse()[0, 3] == -1);
+
     const auto inverse =
         (Transform::translation(offset, 0, 0) * rotation).inverse();
     REQUIRE(inverse[0, 0] == Catch::Approx(rotation[0, 0]));

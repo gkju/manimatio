@@ -61,6 +61,10 @@ inline constexpr ColorEncoding Rec2100PQ{
     LuminanceUnit::Nits};
 } // namespace encodings
 
+// Shared by typed color conversions and display views used for output.
+inline constexpr char ocio_config_name[] =
+    "cg-config-v4.0.0_aces-v2.0_ocio-v2.5";
+
 } // namespace gfx
 
 namespace gfx::detail {
@@ -69,8 +73,8 @@ namespace OCIO = OCIO_NAMESPACE;
 
 const OCIO::ConstConfigRcPtr &color_config() {
   // Keep space definitions independent of $OCIO and OCIO's default config.
-  static const auto config = OCIO::Config::CreateFromBuiltinConfig(
-      "cg-config-v4.0.0_aces-v2.0_ocio-v2.5");
+  static const auto config =
+      OCIO::Config::CreateFromBuiltinConfig(ocio_config_name);
   return config;
 }
 

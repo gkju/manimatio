@@ -20,8 +20,8 @@ namespace gfx::detail {
 
 // Read logical indices: an image may be strided. Coverage stays floating-point.
 template <ColorEncoding Encoding, std::floating_point Channel>
-std::expected<std::vector<float>, std::string>
-esdt_coverage(const Image<Encoding, Channel> &image) {
+std::expected<std::vector<float>, std::string> esdt_coverage(
+    const Image<Encoding, Channel> &image) {
   constexpr auto max_dimension = std::numeric_limits<std::uint32_t>::max();
   if (image.width() == 0 || image.height() == 0 ||
       image.width() > max_dimension || image.height() > max_dimension)
@@ -65,8 +65,8 @@ struct DistanceTransform {
 // Alpha is interpreted as shape coverage. Reuse with images of the same
 // coverage.
 template <ColorEncoding Encoding, std::floating_point Channel>
-std::expected<DistanceTransform, std::string>
-distance_transform(const Image<Encoding, Channel> &image) {
+std::expected<DistanceTransform, std::string> distance_transform(
+    const Image<Encoding, Channel> &image) {
   auto coverage = detail::esdt_coverage(image);
   if (!coverage)
     return std::unexpected(coverage.error());
@@ -89,8 +89,8 @@ distance_transform(const Image<Encoding, Channel> &image) {
 
 // Distance-only callers need not retain color source indices.
 template <ColorEncoding Encoding, std::floating_point Channel>
-std::expected<DistanceField, std::string>
-alpha_sdf(const Image<Encoding, Channel> &image) {
+std::expected<DistanceField, std::string> alpha_sdf(
+    const Image<Encoding, Channel> &image) {
   auto coverage = detail::esdt_coverage(image);
   if (!coverage)
     return std::unexpected(coverage.error());

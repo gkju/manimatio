@@ -1,8 +1,169 @@
 # Renderer foundations
 
-Expression evaluation and rendering are separate for now. `gfx` owns color and
-image values, `smodel` owns spatial placement and layout, and `render` starts with
-the ray type. Spatial queries, materials and the rendering loop are the next step.
+`smodel` describes scene objects, `math` evaluates their expressions, and
+`render` traces camera and shadow rays on one CPU thread. `gfx` owns colors
+and the tensor-backed framebuffer.
+
+## CPU renderer
+
+Run `just snippet render sdf` in the configured development shell. The demo
+animates a sphere above a finite floor lit by an isotropic point light. It writes
+24 full-HD (1920×1080) float RGBA OpenEXR frames in ACEScg to
+`build/frames/sdf-demo/` and sRGB PNGs in `preview/` using an OpenColorIO display
+view. The executable accepts an output directory as its first argument.
+The focused tests are in the `test_cxxlib_render` build target and executable.
+To encode the display preview, run
+
+```sh
+ffmpeg -framerate 12 -i build/frames/sdf-demo/preview/sphere-%03d.png \
+  -vf scale=out_color_matrix=bt709 -colorspace bt709 -color_primaries bt709 -color_trc iec61966-2-1 \
+  -c:v libx264 -crf 15 -pix_fmt yuv420p -movflags +faststart build/frames/sdf-demo/sphere.mp4
+```
+
+`render::prepare(scene)` asks each object for its optional
+`smodel::RenderDescription`. A surface supplies native geometry and material
+bindings. A point light supplies intensity and uses its transformed origin for
+its position. Preparation retains object UUIDs, world-transform expressions,
+and the material and geometry inputs. A native `SphereDesc` lowers to the
+exact local field `length(p) - radius`. Other consumers can read the original
+sphere description directly.
+
+```cpp
+math::Param<double> radius{0.8};
+auto sphere = std::make_shared<smodel::Surface>(smodel::SphereDesc{radius});
+sphere->description.materials = {smodel::Diffuse{smodel::SceneColor{0.7f, 0.2f, 0.1f}}};
+auto light = std::make_shared<smodel::PointLight>(
+    smodel::PointLightDesc{smodel::SceneColor{40, 40, 40}});
+light->translate(-2, 2, 3);
+smodel::Scene scene{{sphere, light}};
+auto prepared = render::prepare(scene);
+auto target = render::make_render_target(); // 1920×1080
+smodel::Camera3D camera;
+camera.frame.transform = smodel::Transform::translation(0, 0, 4);
+radius.set(1.2);
+render::render_frame(prepared, camera, target);
+```
+
+Update animation Params between frames. Prepare again after structural edits
+such as adding an object, reparenting it, or replacing a captured Expr. Views
+of the same prepared field share its writable coordinate Params, so calls to
+`render_frame` using that field must run sequentially. At each sample time
+the CPU evaluates placements, materials and lights into a `cpu::RenderScene`
+that its intersection and shading functions read.
+
+The CPU renderer uses a deterministic variant of correlated multi-jittered
+sampling. At the default 16 rays per pixel, each cell of a 4×4 grid gets one
+ray, and all 16 rays have distinct horizontal and vertical positions. A horizontal
+or vertical edge can move through the pixel in 16 coverage steps. Adjacent
+pixels mirror the pattern and each pixel keeps its sample positions across
+frames. [Christensen, Kensler and Kilpatrick, §2.1](https://research.pixar.com/docs/2018.Others.CKK.pdf)
+
+Each ray contributes scene-linear premultiplied ACEScg and alpha with equal
+weight. Samples are averaged in double precision and rounded to float when the
+pixel is written. For a smaller preview, construct a
+`render::RenderTarget{width, height}`.
+To trace just the pixel center, call
+`render::render_frame(prepared, camera, target, {}, 1)`.
+
+For example, `smodel::make_sdf([](auto, auto, auto z) { return z; },
+smodel::SDFKind::Exact)` describes the local XY plane. The factory creates
+the three coordinate Params once. The marcher binds local points and calls
+the usual `Expr::evaluate()`.
+Distances are negative inside. `SDFKind::Estimate` is the default.
+Mark a true local distance with `SDFKind::Exact`. Estimates use damped
+steps, a gradient-based proximity check, and refinement across observed sign
+changes. A heuristic can still miss a feature if it steps across both sides.
+`MarchSettings` controls the local hit tolerance, step budget, and damping.
+Exhausting the budget returns a miss. On an unbounded ray, a positive estimate
+that grows and then overflows also gives a miss. A nonfinite first sample or
+NaN indicates an invalid field.
+
+At zero scale a surface collapses to a point and contributes no coverage. Other
+surface placements need an invertible affine transform. The intersector subtracts
+the object's world origin before applying its inverse linear transform. This
+preserves local detail when the object and camera are far from the world origin.
+It normalizes each local SDF ray, marches in local units, and converts the hit
+back to the incoming ray parameter. Rectangles intersect their local XY plane
+analytically. At the closest hit, geometry selects slot zero by default. An SDF
+can supply a `material_slot` expression using its local coordinate Params.
+Each instance binds its slots to opaque `Diffuse` or `Emission` materials. The integrator
+uses Lambertian reflection, inverse-square point lights and hard shadows.
+Shadow rays start on the lit side of the surface. Their origin accounts for
+the local hit tolerance and rounding along the world-space normal. [PBRT, §6.8](https://pbr-book.org/4ed/Shapes/Managing_Rounding_Error)
+
+Emissive surfaces are visible directly. Misses write transparent black to the
+scene-linear premultiplied target.
+
+### Authoring a scene
+
+```cpp
+#include <chrono>
+import math;
+import smodel;
+
+using namespace std::chrono_literals;
+
+math::Param<double> time{0.0};
+smodel::Animator anim{time};
+anim.duration = 2s;
+
+smodel::Scene scene;
+auto circle = scene.AddCircle(0.7);
+circle->position[2] = math::sin(anim.t);
+auto label = scene.AddTypst("#set text(fill: white)\n$z = sin({:.2f})$", anim.t);
+label->position[2] = -1.5;
+label->layout.sizing = smodel::FitHeight{0.3};
+
+smodel::Scene second;
+second.add(circle);
+anim.seek(0.5);
+scene.renderFrame("out/poster.png");
+scene.renderFrames(anim, "out/frames", {.fps = 24});
+```
+
+`add(shared_ptr<T>)` returns the same typed handle. Adding it a second time to
+the same scene is idempotent. Each scene owns its own membership, and the
+object keeps its UUID, parent and expressions. `add<T>(args...)` constructs
+custom objects in place. The built-in factories include `AddCircle`,
+`AddSphere`, `AddPointLight` and `AddTypst`.
+
+Position components are `Expr<double>` handles in parent axes. Set one component
+or assign a whole `Vec3` or `Expr<Vec3>` to `position`. Rotation, scale and
+shear are retained. `translate` adds a displacement.
+
+Assigning a formula to a property connects it to that formula and its inputs.
+The local variable can then be reused for a different formula.
+
+```cpp
+math::Param<double> height{1.0};
+auto z = height * 2.0;
+circle->position[2] = z;
+
+z = height + 10.0;
+height.set(3.0);          // The circle's Z is 6. The local z evaluates to 13.
+circle->position[2] = z;  // The circle now uses height + 10.
+```
+
+Use a `Param` for an input you plan to change. If several properties should
+switch formulas together, connect them to the same Param and call
+`param.track(new_formula)`.
+
+`Animator` accepts a shared time Param or creates one at zero. `t` reads
+seconds. A sequence starting at `start` samples `start + i / fps` while
+`i / fps < duration`. It prepares the scene once and restores the previous
+clock value or tracked expression when rendering finishes or throws.
+`renderFrames` returns the number of EXRs written, starting at
+`frame-000000.exr`. Stills use the current playhead. EXRs retain float
+premultiplied ACEScg RGBA. PNG previews composite over a dark backdrop and
+apply the OpenColorIO sRGB display view.
+
+`scene.camera` is an `Expr<std::optional<Camera3D>>` evaluated for each frame.
+An empty value selects an orthographic front view from (0, −10, 0), with world
++Z up. A scene with no authored lights uses a point light at (−3, −6, 5).
+Set `use_default_light = false` to render with authored lights alone.
+Defaults are 1920×1080, four samples per axis and 24 fps. Run
+`just snippet render authoring` for a complete example with a moving disk
+and a Typst caption driven by the same clock.
 
 ## Colors and images
 
@@ -113,8 +274,9 @@ Resolve it when preparing a render/export descriptor and retain its expressions;
 evaluating a frame then needs no capability lookup or cast to a particular
 provider class.
 
-`Circle`, `Square`, and `TypstObj` inherit `CapSet<ConcreteType, Transform>` and
-`Transformable`. These concrete types are final: the getter table dispatches to
+`Circle`, `Square`, and `TypstObj` register the transform capability through
+`CapSet` and inherit `Transformable`. Circle and Typst also provide a native
+render description. These concrete types are final: the getter table dispatches to
 the type named in `CapSet`, so subclassing would not replace its providers.
 `CapSet` builds a shared getter table and presence bitset from
 its list of core capabilities. Queries through `SObj` use this table; only the
@@ -174,8 +336,7 @@ class ImageObject : public smodel::CapSet<ImageObject, smodel::Transform> {
   smodel::Transformable placement;
 
 public:
-  smodel::TransformFrames
-  capability(std::type_identity<smodel::Transform>) const {
+  smodel::TransformFrames capability(std::type_identity<smodel::Transform>) const {
     return placement.frames(*this);
   }
 };
@@ -215,9 +376,7 @@ A C++ extension can specialize `CapabilityTraits<MyCapability>` with `name` and
 `value_type` to use typed `get_capability<MyCapability>()`. Named extensions use
 an `unordered_map`; core queries use fixed slots. Typed lookup also checks the
 registered return type: a mismatch gives `false` from `has_capability` and an
-empty optional from `get_capability`, without calling the provider. Python
-bindings and SDF payload contracts are deferred; neither requires a second object
-hierarchy.
+empty optional from `get_capability`, without calling the provider.
 
 ## Future: object expressions (deferred)
 
@@ -271,7 +430,7 @@ At `w == 0`, `point()` follows floating-point division and yields infinities/NaN
 `at_point`, which defaults to the origin. Affine results are independent of that
 point; projective results generally are not. The result is not normalized.
 
-Translation, uniform scale and axis-rotation factories accept plain values or
+Translation, uniform and per-axis scale, and axis-rotation factories accept plain values or
 Expr/Param inputs:
 
 ```cpp
@@ -344,9 +503,9 @@ world +Z up. Default transforms remain identity until positioned explicitly.
 Pixel centers map to frame coordinates with
 `u = (column + 0.5) / width`, `v = 1 - (row + 0.5) / height`.
 
-`render::Ray` contains only origin and direction. `at(t)` evaluates its parametric
-line; `t` is a world distance only for a unit direction. Intersection intervals,
-surface queries and ray differentials will be designed with the tracing API.
+`render::Ray` contains origin and direction. `at(t)` evaluates its parametric
+line. The camera clips in local viewing depth. Perspective uses the vertical
+FOV and target aspect. Orthographic fits the complete frame with square pixels.
 
 ## Native scene content and raster resolution
 
@@ -383,10 +542,55 @@ is unchanged. Color association uses the common C++ color conversions, so HDR
 RGB never passes through byte quantization. The morphing sample keeps colors
 separate from distances and computes coverage only when producing each frame.
 
-The intended evaluated scene retains native content: Typst SVG plus its bounds,
-images, and identifiable shapes/SDFs. Rasterization is a consumer decision. The
-CPU renderer may turn SVG into RGBA plus mipmaps; a Blender adapter should retain
-supported vector geometry and convert or bake only what it needs. Blender's
+A `TypstObj` keeps an `Expr<gfx::TypstSource>`. `AddTypst` accepts a string,
+an `Expr<std::string>`, a typed source or its Expr/Param. Its `TypstDesc` also
+carries the target bounds and layout. Exporters can evaluate the source and
+call `layout_content()` to obtain the first page as SVG. Scene labels fit their
+content by default. Explicit page settings in the source take precedence.
+
+`AddTypst(pattern, args...)` uses C++ format syntax. Each argument supplies
+one graph operand, so the caption updates when a supplied Param or Expr changes.
+Plain values become constants. The caption copies C arrays, spans, string views
+and initializer lists at authoring time. Formatted text becomes Typst markup.
+Double literal braces as in `std::format`. To set raster resolution on a
+formatted caption, use `gfx::typst(pattern).dpi(384).format(args...)`.
+
+To pass values as data, bind the names the document reads from `sys.inputs`.
+The source stays identical across frames. Changes to an input still trigger
+layout and rasterization. [Typst system inputs](https://typst.app/docs/reference/foundations/sys/)
+
+```cpp
+auto formula = scene.AddTypst(
+    gfx::typst("$z = sin(#sys.inputs.phase)$").with_inputs(
+        gfx::typst_input("phase", anim.t)));
+```
+
+Booleans, integers, floating-point numbers and strings retain their Typst types.
+Character inputs supply text. For a character spanning multiple UTF-8 bytes, pass
+a UTF-8 `std::string` or a `char32_t`. Signed and unsigned bytes remain integers.
+`gfx::TypstJson` carries arrays, dictionaries and null through Typst's JSON
+conversion, preserving dictionary key order. A user type can provide a
+`std::formatter` for text, or a `to_typst_value(const T&)` overload
+in its namespace for a native value.
+
+For an animated label with a suffix, reserve the changing field's width in
+the document, e.g. `$t = #box(width: 1.4em)[${:.1f}$]$ s` for the demo's
+one-digit seconds and tenths. The unit and the centered equation retain their
+positions as digits change. To pin the start of a growing whole label, use
+`layout.source = layout.target = smodel::anchors::TopLeft` with the default
+uniform scale. [Typst inline boxes](https://typst.app/docs/reference/layout/box/)
+
+The CPU renderer rasterizes that page when its source expression changes.
+One inch of native page size corresponds to one scene unit before layout.
+The page and filled circles lie in the object's XZ plane, with +Z up.
+SVG swatches use linearized sRGB as scene colors, with white at one. Texels
+are converted to premultiplied ACEScg before bilinear filtering. Page coverage
+transmits the uncovered share of camera and shadow rays. Surfaces that meet a
+camera ray at the same depth, within floating-point roundoff, are composited
+in scene order. The first is the front layer. Partial coverage lets the next
+layer show through. Text defaults to
+white emission multiplied by the SVG colors. A Blender adapter can consume
+the vector geometry directly. Blender's
 [SVG importer](https://docs.blender.org/manual/en/latest/files/import_export/svg_curve.html)
 has limited support, so preserving SVG in our scene does not imply every SVG can
 be imported unchanged.
@@ -399,9 +603,6 @@ does not replace spatial/temporal sampling or footprint-based filtering. Oblique
 views may need anisotropic filtering, as described in
 [PBRT's image textures](https://pbr-book.org/4ed/Textures_and_Materials/Image_Texture).
 Interactive rendering can instead use cached resolution tiers with hysteresis.
-This cache and resolution policy are not implemented yet.
-
-Spatial queries and `findparams(expr)` remain open. Transparency should allow
-continuation through further surfaces within a PBRT-style rendering model.
-Rendering and export will consume descriptors from the scene objects, resolving
-their supported capabilities during descriptor construction.
+The current renderer uses a fixed source DPI (96 by default). Use
+`gfx::typst(code).dpi(384)` for a larger label. Automatic DPI selection and
+mipmaps are future work.

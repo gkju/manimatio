@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <math/node_desc.hpp>
 #include <memory>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -40,8 +41,7 @@ public:
   GraphNode &operator=(GraphNode &&) = delete;
   virtual ~GraphNode() = default;
   // Operands in argument order; repeated inputs keep separate edges.
-  virtual std::vector<std::shared_ptr<const GraphNode>>
-  get_children() const = 0;
+  virtual std::vector<std::shared_ptr<const GraphNode>> get_children() const = 0;
   virtual NodeType get_node_type() const = 0;
   virtual NodeDesc describe() const = 0;
 
@@ -72,17 +72,18 @@ public:
 
 template <typename T> class ComputationNode : public GraphNode {
 protected:
-  mutable T cached_value{};
+  // Clean nodes have a value. Newly built nodes need no placeholder T.
+  mutable std::optional<T> cached_value;
 
   virtual T compute() const = 0;
 
 public:
   T evaluate() const {
     if (this->is_dirty) {
-      cached_value = compute();
+      cached_value.emplace(compute());
       this->is_dirty = false;
     }
-    return cached_value;
+    return *cached_value;
   }
 };
 

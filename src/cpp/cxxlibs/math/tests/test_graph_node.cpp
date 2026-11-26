@@ -21,8 +21,7 @@ public:
     return ParamNode::compute() +
            offset.evaluate([](int value) { return value; });
   }
-  std::vector<std::shared_ptr<const math::GraphNode>>
-  get_children() const override {
+  std::vector<std::shared_ptr<const math::GraphNode>> get_children() const override {
     auto operands = ParamNode::get_children();
     operands.push_back(offset.children().front());
     return operands;

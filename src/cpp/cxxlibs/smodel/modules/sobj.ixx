@@ -24,7 +24,7 @@ export module smodel:sobj;
 import :util;
 
 export namespace smodel {
-enum class CoreCapability : std::size_t { Transform };
+enum class CoreCapability : std::size_t { Transform, RenderDescription };
 
 // Specialize for a named capability's return type, independently of its
 // provider.
@@ -42,7 +42,7 @@ template <typename Derived, typename... Capabilities> class CapSet;
 namespace smodel::detail {
 // CoreCapability values index these slots; update this when adding a core
 // capability.
-inline constexpr std::size_t core_capability_count = 1;
+inline constexpr std::size_t core_capability_count = 2;
 
 struct CoreCapabilityEntry {
   CapabilityDescription description{"", typeid(void)};

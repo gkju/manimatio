@@ -3,6 +3,7 @@ module;
 #include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <type_traits>
@@ -131,16 +132,24 @@ public:
     requires std::same_as<math::expr_value_t<V>, math::Vec3>
   static auto translation(const V &offset);
 
-  template <detail::TransformScalar T>
-  static constexpr auto uniform_scale(const T &factor) {
-    const auto scale = math::cast<double>(factor);
-    using Scalar = std::remove_cvref_t<decltype(scale)>;
+  template <detail::TransformScalar X, detail::TransformScalar Y,
+            detail::TransformScalar Z>
+  static constexpr auto scale(const X &x, const Y &y, const Z &z) {
+    using Scalar = std::conditional_t<math::IsExpr<X> || math::IsExpr<Y> ||
+                                          math::IsExpr<Z>,
+                                      math::Expr<double>, double>;
     const Scalar zero{0}, one{1};
-    const Scalar entries[4][4]{{scale, zero, zero, zero},
-                               {zero, scale, zero, zero},
-                               {zero, zero, scale, zero},
+    const Scalar entries[4][4]{{math::cast<double>(x), zero, zero, zero},
+                               {zero, math::cast<double>(y), zero, zero},
+                               {zero, zero, math::cast<double>(z), zero},
                                {zero, zero, zero, one}};
     return from_entries(entries);
+  }
+
+  template <detail::TransformScalar T>
+  static constexpr auto uniform_scale(const T &factor) {
+    const auto value = math::cast<double>(factor);
+    return scale(value, value, value);
   }
 
   template <detail::TransformScalar T>
@@ -160,29 +169,40 @@ public:
     return Transform{math::matmul(parent.values_, local.values_)};
   }
 
+  // The affine matrix form maps every position to homogeneous w = 1.
+  constexpr bool has_affine_form() const {
+    return values_[3, 0] == 0 && values_[3, 1] == 0 && values_[3, 2] == 0 &&
+           values_[3, 3] == 1;
+  }
+
+  // For affine transforms the upper 3×3 maps directions and the last column
+  // places the local origin in the parent frame.
+  constexpr math::Matrix<double, 3, 3> linear_part() const {
+    math::Matrix<double, 3, 3> linear;
+    for (std::size_t row = 0; row < 3; ++row)
+      for (std::size_t column = 0; column < 3; ++column)
+        linear[row, column] = values_[row, column];
+    return linear;
+  }
+  constexpr math::Vec3 translation_part() const {
+    return math::Vec3{{values_[0, 3], values_[1, 3], values_[2, 3]}};
+  }
+
   Transform inverse() const {
-    if (values_[3, 0] != 0 || values_[3, 1] != 0 || values_[3, 2] != 0 ||
-        values_[3, 3] != 1)
+    if (!has_affine_form())
       return Transform{math::inverse(values_)};
 
     // For an affine transform L*x + t, the inverse maps y to L^-1*(y - t).
     // Only the 3x3 linear part L needs a matrix solve.
-    math::Matrix<double, 3, 3> linear;
-    math::Vec3 translation;
-    for (std::size_t row = 0; row < 3; ++row) {
-      translation[row] = values_[row, 3];
-      if (!std::isfinite(translation[row]))
+    const auto translation = translation_part();
+    for (std::size_t axis = 0; axis < 3; ++axis)
+      if (!std::isfinite(translation[axis]))
         throw std::domain_error("Cannot invert a nonfinite transform");
-      for (std::size_t column = 0; column < 3; ++column)
-        linear[row, column] = values_[row, column];
-    }
-    const auto inverse_linear = math::inverse(linear);
-    const auto inverse_translation = math::matmul(inverse_linear, -translation);
+    const auto inverse_linear = math::inverse(linear_part());
     Transform inverse;
     for (std::size_t row = 0; row < 3; ++row) {
-      if (!std::isfinite(inverse_translation[row]))
-        throw std::domain_error("Transform inverse is not finite");
-      inverse[row, 3] = inverse_translation[row];
+      inverse[row, 3] =
+          inverse_translation_component(inverse_linear, row, translation);
       for (std::size_t column = 0; column < 3; ++column)
         inverse[row, column] = inverse_linear[row, column];
     }
@@ -215,6 +235,29 @@ public:
   }
 
 private:
+  // Keep a small translation term when two much larger terms cancel in -L^-1*t.
+  static double inverse_translation_component(
+      const math::Matrix<double, 3, 3> &inverse_linear, std::size_t row,
+      const math::Vec3 &translation) {
+    long double sum = 0, correction = 0;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      const long double coefficient = -inverse_linear[row, axis];
+      const long double offset = translation[axis];
+      const long double term = coefficient * offset;
+      const long double next = sum + term;
+      // Neumaier summation also works on platforms where long double is double.
+      correction += std::abs(sum) >= std::abs(term) ? (sum - next) + term
+                                                    : (term - next) + sum;
+      correction += std::fma(coefficient, offset, -term);
+      sum = next;
+    }
+    const long double value = sum + correction;
+    if (!std::isfinite(value) ||
+        std::abs(value) > std::numeric_limits<double>::max())
+      throw std::domain_error("Transform inverse is not finite");
+    return static_cast<double>(value);
+  }
+
   template <typename Scalar>
   static constexpr auto from_entries(const Scalar (&entries)[4][4]) {
     if constexpr (math::IsExpr<Scalar>) {

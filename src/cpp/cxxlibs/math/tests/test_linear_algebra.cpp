@@ -110,6 +110,14 @@ TEST_CASE("Matrix inverse rejects invalid inputs and handles empty matrices",
       std::domain_error);
   REQUIRE_THROWS_AS(math::inverse(math::Matrix<double, 1, 1>{{1e-320}}),
                     std::domain_error);
+  // The inverse entries fit in float, but two products in A * inverse overflow.
+  const math::Matrix<float, 2, 2> product_overflow{{1e30f, 1e30f, 0, 1e-10f}};
+  REQUIRE_THROWS_AS(math::inverse(product_overflow), std::domain_error);
+  // Here every product fits. The sum in the last column still overflows.
+  constexpr float large = 2e38f;
+  const math::Matrix<float, 4, 4> sum_overflow{
+      {1, 1, 1, -large, 0, 1, 0, -large, 0, 0, 1, large, 0, 0, 0, 1}};
+  REQUIRE_THROWS_AS(math::inverse(sum_overflow), std::domain_error);
   const auto empty = math::inverse(math::Matrix<double, 0, 0>{});
   REQUIRE(empty.size() == 0);
 }

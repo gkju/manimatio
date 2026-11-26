@@ -24,20 +24,28 @@ void check_inverse(std::span<const T> matrix, std::span<const T> inverse,
     for (std::size_t row = 0; row < size; ++row) {
       for (std::size_t column = 0; column < size; ++column) {
         long double sum = 0, sum_abs_products = 0;
+        T element_sum = 0;
         for (std::size_t k = 0; k < size; ++k) {
-          const auto product =
-              static_cast<long double>(left[row * size + k]) *
-              static_cast<long double>(right[k * size + column]);
-          sum += product;
-          sum_abs_products += std::abs(product);
+          const T a = left[row * size + k], b = right[k * size + column];
+          // matmul multiplies and accumulates in T. A wide residual alone
+          // can hide overflow when large terms cancel.
+          const T product = a * b;
+          if (!std::isfinite(product))
+            throw std::domain_error("Matrix inverse product is not finite");
+          element_sum += product;
+          const long double wide_product = static_cast<long double>(a) * b;
+          sum += wide_product;
+          sum_abs_products += std::abs(wide_product);
         }
         const auto expected = row == column ? 1.L : 0.L;
         const auto roundoff = tolerance * sum_abs_products;
         // Roundoff must leave the diagonal 1 distinguishable from 0.
         // Off the diagonal, large terms can cancel exactly in a simple shear.
-        if (!std::isfinite(sum) || !std::isfinite(roundoff) ||
-            (row == column && roundoff >= 1) ||
-            std::abs(sum - expected) > std::max(tolerance, roundoff))
+        const auto error = std::max(std::abs(sum - expected),
+                                    std::abs(element_sum - expected));
+        if (!std::isfinite(element_sum) || !std::isfinite(sum) ||
+            !std::isfinite(roundoff) || (row == column && roundoff >= 1) ||
+            error > std::max(tolerance, roundoff))
           throw std::domain_error("Matrix inverse is numerically unreliable");
       }
     }

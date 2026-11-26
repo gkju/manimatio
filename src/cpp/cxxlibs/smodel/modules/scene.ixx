@@ -1,36 +1,113 @@
 module;
 
+#include <algorithm>
+#include <chrono>
+#include <concepts>
+#include <cstddef>
+#include <filesystem>
+#include <format>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 export module smodel:scene;
 export import math;
+import gfx;
+import :obj;
 import :sobj;
+import :sobj.primitives;
+import :sobj.typst;
+import :render_desc;
+import :spatial;
 
 export namespace smodel {
+class Animator {
+  math::Param<double> clock_;
+
+public:
+  const math::Expr<double> t; // Seconds, shared with the caller's time Param.
+  std::chrono::duration<double> start{0}, duration{1};
+
+  explicit Animator(math::Param<double> clock = {})
+      : clock_(std::move(clock)), t(clock_) {}
+  void seek(double seconds);
+  // Sample [start, start + duration), then restore the caller's playhead.
+  std::size_t for_each_frame(double fps,
+                             const std::function<void(std::size_t)> &draw);
+};
+
+struct RenderOptions {
+  std::size_t width = 1920, height = 1080;
+  std::size_t samples_per_axis = 4;
+  double fps = 24;
+};
+
+inline Camera3D default_camera() {
+  return {front_frame({{}, math::Vec2{{6, 4.5}}}, math::Vec3{{0, -10, 0}}),
+          OrthographicProjection{}};
+}
+
 class Scene {
 public:
   std::vector<std::shared_ptr<SObj>> objects;
+  math::Expr<std::optional<Camera3D>> camera{std::optional<Camera3D>{}};
+  bool use_default_light = true;
+
+  Camera3D resolved_camera() const {
+    if (auto current = camera.evaluate())
+      return *current;
+    return default_camera();
+  }
+
+  // Membership is per scene. The object keeps its identity and parent.
+  template <std::derived_from<SObj> T>
+  std::shared_ptr<T> add(std::shared_ptr<T> object) {
+    if (!object)
+      throw std::invalid_argument("Cannot add a null scene object");
+    if (std::find(objects.begin(), objects.end(), object) == objects.end())
+      objects.push_back(object);
+    return object;
+  }
+  template <std::derived_from<SObj> T>
+  std::shared_ptr<T> add(const Obj<T> &object) {
+    return add(object.get_shared());
+  }
+  template <std::derived_from<SObj> T, typename... Args>
+    requires std::constructible_from<T, Args...>
+  std::shared_ptr<T> add(Args &&...args) {
+    return add(std::make_shared<T>(std::forward<Args>(args)...));
+  }
+
+  auto AddCircle(math::Expr<double> radius = 1.0) {
+    return add<Circle>(std::move(radius));
+  }
+  auto AddSphere(math::Expr<double> radius = 1.0) {
+    return add<Surface>(SphereDesc{std::move(radius)});
+  }
+  auto AddPointLight(PointLightDesc light = {}) {
+    return add<PointLight>(std::move(light));
+  }
+  template <typename... Args>
+    requires std::constructible_from<TypstObj, Args...>
+  auto AddTypst(Args &&...args) {
+    return add<TypstObj>(std::forward<Args>(args)...);
+  }
+
+  template <typename... Args>
+    requires(sizeof...(Args) > 0)
+  auto AddTypst(std::format_string<math::expr_value_t<Args>...> pattern,
+                const Args &...args) {
+    return add<TypstObj>(gfx::typst(pattern, args...));
+  }
+
+  void renderFrame(const std::filesystem::path &file,
+                   const RenderOptions &options = {}) const;
+  // Write frame-000000.exr onwards and return the number of frames written.
+  std::size_t renderFrames(Animator &animator,
+                           const std::filesystem::path &directory,
+                           const RenderOptions &options = {}) const;
 };
-
-/*
-
-The Animator simply holds a time series of values to which to set ParamNode
-to as the scene progresses. For Tensors we can tabulate such animations directly
-and for arbitrary types we can store type erased lambdas/std::fns
-
-The renderer is concerned with resolution, output, propagating the animation
-etc. The Scene and Animator should be thought of as DTOs, for convenient
-layouting and adding objects they can be aware of the default viewport/renderer
-
-^ note to self: adding a viewport DTO seems like a sensible idea but probably as
-some optional helper st doing addTypst("abcdef") can easily be centered, sized,
-etc (then the scene would read the default viewport/current viewport if
-animated)
-*/
-class Animator {
-  std::optional<Scene *> scene;
-  math::Param<double> time;
-};
-}; // namespace smodel
+} // namespace smodel

@@ -165,7 +165,7 @@ element into independent row-major storage before permitting writes.
 Already dense row-major inputs use a bulk copy.
 
 Elementwise functions include `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
-`atan2`, `exp`, `log`, `sqrt`, `abs`, `pow`, `min`, and `max`. Element types follow
+`atan2`, `hypot`, `exp`, `log`, `sqrt`, `abs`, `pow`, `min`, and `max`. Element types follow
 C++ scalar arithmetic/function return types, including integer division and the
 promotion of integer inputs to floating point for functions such as `sqrt`.
 `min` and `max` convert both operands to their common element type before
@@ -363,8 +363,10 @@ x = 5.0;       // saved still evaluates to 2; y still evaluates to 6.
 x = x + 1.0;   // A new expression using the previous x; no cyclic dependency.
 ```
 
-`Param<T>` deliberately has a different value-assignment contract: `p = value`
-and `p.set(value)` update the existing parameter node and invalidate dependents.
+`p.set(value)` and `p = value` update a shared `Param<T>` input. Every formula
+using that input sees the new value on its next evaluation. With two Params of
+the same type, `p = q` copies the handle, so `p` now names the same input as
+`q`. Use `p.track(q)` when existing formulas built with `p` should follow `q`.
 
 Future loop builders should pass state fields to the body as `Expr` handles by
 value, even when the initial values come from Params. Local assignments rebind

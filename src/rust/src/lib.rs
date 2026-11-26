@@ -1,9 +1,11 @@
 mod esdt;
 
 use chrono::{Datelike, Local};
-use std::sync::OnceLock;
-use typst::diag::{FileError, FileResult};
-use typst::foundations::{Bytes, Datetime, Dict, Str, Value};
+use std::borrow::Cow;
+use std::sync::LazyLock;
+use typst::diag::{FileError, FileResult, SourceResult};
+use typst::foundations::{Bytes, Datetime, Dict, Value};
+use typst::layout::PagedDocument;
 use typst::syntax::{FileId, Source, VirtualPath};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
@@ -55,6 +57,15 @@ pub mod ffi {
     extern "Rust" {
         fn render_typst_to_svg(code: &str) -> RenderResult;
         fn layout_typst(code: &str) -> TypstLayoutResult;
+        type TypstInputs;
+        fn new_typst_inputs() -> Box<TypstInputs>;
+        fn utf8_character(codepoint: u32) -> Result<String>;
+        fn set_bool(self: &mut TypstInputs, name: &str, value: bool);
+        fn set_int(self: &mut TypstInputs, name: &str, value: i64);
+        fn set_float(self: &mut TypstInputs, name: &str, value: f64);
+        fn set_text(self: &mut TypstInputs, name: &str, value: &str);
+        fn set_json(self: &mut TypstInputs, name: &str, json: &str) -> Result<()>;
+        fn layout_typst_with_inputs(code: &str, inputs: &TypstInputs) -> TypstLayoutResult;
         fn render_typst_sequence(template_code: &str, params_json: &str) -> SvgSequenceResult;
 
         // Encoded sRGB with premultiplied alpha. SVG coordinates use 96 px/in.
@@ -160,59 +171,28 @@ impl Progress for DummyProgress {
     fn print_finish(&mut self, _: &DownloadState) {}
 }
 
-fn json_to_value(v: serde_json::Value) -> Value {
-    match v {
-        serde_json::Value::Null => Value::None,
-        serde_json::Value::Bool(b) => Value::Bool(b),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Value::Int(i)
-            } else if let Some(f) = n.as_f64() {
-                Value::Float(f)
-            } else {
-                Value::None
-            }
-        }
-        serde_json::Value::String(s) => Value::Str(Str::from(s)),
-        serde_json::Value::Array(a) => {
-            let vec: Vec<Value> = a.into_iter().map(json_to_value).collect();
-            Value::Array(typst::foundations::Array::from_iter(vec))
-        }
-        serde_json::Value::Object(map) => {
-            let mut dict = Dict::new();
-            for (k, v) in map {
-                dict.insert(Str::from(k), json_to_value(v));
-            }
-            Value::Dict(dict)
-        }
+fn json_to_dict(json: &str) -> Result<Dict, String> {
+    match serde_json::from_str::<Value>(json).map_err(|err| err.to_string())? {
+        Value::Dict(dict) => Ok(dict),
+        _ => Err("Root of parameters must be a JSON object map".to_string()),
     }
 }
 
-fn json_to_dict(json_str: &str) -> Result<Dict, String> {
-    let parsed: serde_json::Value = serde_json::from_str(json_str).map_err(|e| e.to_string())?;
-    if let serde_json::Value::Object(map) = parsed {
-        let mut dict = Dict::new();
-        for (k, v) in map {
-            dict.insert(Str::from(k), json_to_value(v));
-        }
-        Ok(dict)
-    } else {
-        Err("Root of parameters must be a JSON object map".to_string())
-    }
+struct FontCatalog {
+    book: LazyHash<FontBook>,
+    slots: Vec<FontSlot>,
 }
 
-fn get_fonts() -> &'static (FontBook, Vec<FontSlot>) {
-    static FONTS: OnceLock<(FontBook, Vec<FontSlot>)> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        let fonts = typst_kit::fonts::FontSearcher::new().search();
-        (fonts.book, fonts.fonts)
-    })
-}
+static FONTS: LazyLock<FontCatalog> = LazyLock::new(|| {
+    let fonts = typst_kit::fonts::FontSearcher::new().search();
+    FontCatalog {
+        book: LazyHash::new(fonts.book),
+        slots: fonts.fonts,
+    }
+});
 
 struct MemoryWorld {
-    library: LazyHash<Library>,
-    book: LazyHash<FontBook>,
-    fonts: &'static [FontSlot],
+    library: Cow<'static, LazyHash<Library>>,
     source: Source,
     main: FileId,
     package_storage: PackageStorage,
@@ -220,25 +200,32 @@ struct MemoryWorld {
 
 impl MemoryWorld {
     fn new(code: &str, inputs: Option<Dict>) -> Self {
-        let mut lib_builder = Library::builder();
-        if let Some(dict) = inputs {
-            lib_builder = lib_builder.with_inputs(dict);
-        }
-        let library = LazyHash::new(lib_builder.build());
-
-        let fonts_data = get_fonts();
+        static DEFAULT_LIBRARY: LazyLock<LazyHash<Library>> =
+            LazyLock::new(|| LazyHash::new(Library::default()));
+        let library = match inputs {
+            Some(dict) if !dict.is_empty() => {
+                Cow::Owned(LazyHash::new(Library::builder().with_inputs(dict).build()))
+            }
+            _ => Cow::Borrowed(&*DEFAULT_LIBRARY),
+        };
 
         let main_id = FileId::new(None, VirtualPath::new("main.typ"));
         let source = Source::new(main_id, code.to_string());
 
         Self {
             library,
-            book: LazyHash::new(fonts_data.0.clone()),
-            fonts: fonts_data.1.as_slice(),
             source,
             main: main_id,
             package_storage: PackageStorage::new(None, None, Downloader::new("typst-cxx-bridge")),
         }
+    }
+
+    fn compile(&self) -> SourceResult<PagedDocument> {
+        let document = typst::compile(self).output;
+        // Keep recently used layouts, including shared work between captions.
+        // Otherwise every distinct animation frame stays in Typst's global cache.
+        comemo::evict(10);
+        document
     }
 }
 
@@ -248,7 +235,7 @@ impl World for MemoryWorld {
     }
 
     fn book(&self) -> &LazyHash<FontBook> {
-        &self.book
+        &FONTS.book
     }
 
     fn main(&self) -> FileId {
@@ -292,38 +279,64 @@ impl World for MemoryWorld {
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        self.fonts.get(index).and_then(|slot| slot.get())
+        FONTS.slots.get(index).and_then(|slot| slot.get())
     }
 }
 
 pub fn render_typst_to_svg(code: &str) -> ffi::RenderResult {
-    let world = MemoryWorld::new(code, None);
-
-    match typst::compile::<typst::layout::PagedDocument>(&world).output {
-        Ok(doc) => {
-            if doc.pages.is_empty() {
-                return ffi::RenderResult {
-                    svg: String::new(),
-                    error: String::new(),
-                };
-            }
-            let svg = typst_svg::svg_frame(&doc.pages[0].frame);
-            ffi::RenderResult {
-                svg,
-                error: String::new(),
-            }
-        }
-        Err(errs) => ffi::RenderResult {
-            svg: String::new(),
-            error: format!("{:?}", errs),
-        },
-    }
+    let page = layout_typst(code);
+    ffi::RenderResult { svg: page.svg, error: page.error }
 }
 
 pub fn layout_typst(code: &str) -> ffi::TypstLayoutResult {
-    let world = MemoryWorld::new(code, None);
+    layout_first_page(code, None)
+}
 
-    match typst::compile::<typst::layout::PagedDocument>(&world).output {
+// The embedded compiler exposes this dictionary as sys.inputs.
+pub struct TypstInputs(Dict);
+
+pub fn new_typst_inputs() -> Box<TypstInputs> {
+    Box::new(TypstInputs(Dict::new()))
+}
+
+pub fn utf8_character(codepoint: u32) -> Result<String, String> {
+    char::from_u32(codepoint)
+        .map(|ch| ch.to_string())
+        .ok_or_else(|| format!("Invalid Unicode scalar value U+{codepoint:04X}"))
+}
+
+impl TypstInputs {
+    pub fn set_bool(&mut self, name: &str, value: bool) {
+        self.0.insert(name.into(), Value::Bool(value));
+    }
+
+    pub fn set_int(&mut self, name: &str, value: i64) {
+        self.0.insert(name.into(), Value::Int(value));
+    }
+
+    pub fn set_float(&mut self, name: &str, value: f64) {
+        self.0.insert(name.into(), Value::Float(value));
+    }
+
+    pub fn set_text(&mut self, name: &str, value: &str) {
+        self.0.insert(name.into(), Value::Str(value.into()));
+    }
+
+    pub fn set_json(&mut self, name: &str, json: &str) -> Result<(), String> {
+        let value = serde_json::from_str(json).map_err(|err| format!("Input {name}: {err}"))?;
+        self.0.insert(name.into(), value);
+        Ok(())
+    }
+}
+
+pub fn layout_typst_with_inputs(code: &str, inputs: &TypstInputs) -> ffi::TypstLayoutResult {
+    layout_first_page(code, Some(inputs.0.clone()))
+}
+
+fn layout_first_page(code: &str, inputs: Option<Dict>) -> ffi::TypstLayoutResult {
+    let world = MemoryWorld::new(code, inputs);
+
+    match world.compile() {
         Ok(doc) => {
             if doc.pages.is_empty() {
                 return ffi::TypstLayoutResult {
@@ -364,7 +377,7 @@ pub fn render_typst_sequence(template_code: &str, params_json: &str) -> ffi::Svg
 
     let world = MemoryWorld::new(template_code, Some(inputs));
 
-    match typst::compile::<typst::layout::PagedDocument>(&world).output {
+    match world.compile() {
         Ok(doc) => {
             let svgs: Vec<String> = doc.pages.iter().map(|page| typst_svg::svg_frame(&page.frame)).collect();
             ffi::SvgSequenceResult {

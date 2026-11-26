@@ -1,0 +1,280 @@
+module;
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <limits>
+#include <numeric>
+#include <optional>
+#include <stdexcept>
+#include <variant>
+#include <vector>
+
+module render;
+import :cpu;
+import math;
+import smodel;
+
+namespace render::cpu {
+namespace {
+using smodel::SdfRenderDesc;
+
+void bind_point(SdfRenderDesc &field, const math::Vec3 &point) {
+  field.x.set(point[0]);
+  field.y.set(point[1]);
+  field.z.set(point[2]);
+}
+
+double distance_at(SdfRenderDesc &field, const math::Vec3 &point) {
+  bind_point(field, point);
+  return field.expr.evaluate();
+}
+
+double finite_distance(double value) {
+  if (!std::isfinite(value))
+    throw std::domain_error("SDF returned a nonfinite distance");
+  return value;
+}
+
+math::Vec3 gradient_at(SdfRenderDesc &field, math::Vec3 point, double epsilon) {
+  math::Vec3 gradient;
+  for (std::size_t axis = 0; axis < 3; ++axis) {
+    const auto center = point[axis];
+    const auto step = std::max(
+        epsilon, std::abs(center) * 4 * std::numeric_limits<double>::epsilon());
+    point[axis] = center + step;
+    const auto above = finite_distance(distance_at(field, point));
+    point[axis] = center - step;
+    const auto below = finite_distance(distance_at(field, point));
+    gradient[axis] = (above - below) / ((center + step) - (center - step));
+    point[axis] = center;
+  }
+  return gradient;
+}
+
+// A heuristic estimate can step across a surface. A change of sign gives
+// us a bracket with which to recover the crossing along this ray.
+double refine_crossing(SdfRenderDesc &field, const Ray &ray, Interval bracket,
+                       bool starts_inside, double epsilon) {
+  while (bracket.max - bracket.min > epsilon) {
+    const double middle = std::midpoint(bracket.min, bracket.max);
+    if (middle == bracket.min || middle == bracket.max)
+      break;
+    const double value = finite_distance(distance_at(field, ray.at(middle)));
+    if (value == 0)
+      return middle;
+    if ((value < 0) == starts_inside)
+      bracket.min = middle;
+    else
+      bracket.max = middle;
+  }
+  return std::midpoint(bracket.min, bracket.max);
+}
+
+// The local direction has unit length, so steps and tolerance use field units.
+std::optional<double> march(SdfRenderDesc &field, const Ray &ray,
+                            Interval interval, const MarchSettings &settings) {
+  const bool exact = field.kind == smodel::SDFKind::Exact;
+  double travel = interval.min, previous_travel = travel, previous_value = 0;
+  bool receding = false;
+  for (std::size_t step = 0; step < settings.max_steps && travel < interval.max;
+       ++step) {
+    const auto point = ray.at(travel);
+    const double value = distance_at(field, point);
+    // A finite positive estimate can overflow as an unbounded ray escapes.
+    if (value == std::numeric_limits<double>::infinity() && receding &&
+        std::isinf(interval.max))
+      return std::nullopt;
+    finite_distance(value);
+    if (value == 0)
+      return travel;
+    if (step > 0 && (value < 0) != (previous_value < 0))
+      return refine_crossing(field, ray, {previous_travel, travel},
+                             previous_value < 0, settings.hit_epsilon);
+    const double magnitude = std::abs(value);
+    if (magnitude <= settings.hit_epsilon) {
+      if (exact && value > 0)
+        return travel;
+      // At the center of a small solid the normal can be undefined. Its
+      // distance still gives us a step toward the exit.
+      const auto gradient_length =
+          length(gradient_at(field, point, settings.hit_epsilon));
+      if (gradient_length > 0 && std::isfinite(gradient_length) &&
+          (exact || magnitude / gradient_length <= settings.hit_epsilon))
+        return travel;
+    }
+    receding = previous_value > 0 && value > previous_value;
+    previous_value = value;
+    previous_travel = travel;
+    travel += magnitude * (exact ? 1.0 : settings.estimate_step_scale);
+    // A heuristic can cross the surface before a nearer object's hit or
+    // the far clip. Check the end of the remaining segment for a sign change.
+    if (!exact && travel >= interval.max && std::isfinite(interval.max))
+      travel = std::nextafter(interval.max, previous_travel);
+    if (travel <= previous_travel)
+      break;
+  }
+  return std::nullopt;
+}
+
+std::optional<Intersection> intersect_surface(const Surface &surface, const Ray &ray,
+                                              Interval interval,
+                                              const MarchSettings &settings) {
+  // Subtract the origin first so rotation preserves small local distances
+  // even when the object and camera are far from the world origin.
+  Ray local{
+      math::matmul(surface.local_from_world, ray.origin - surface.world_origin),
+      math::matmul(surface.local_from_world, ray.direction)};
+  if (auto *field = std::get_if<Surface::Field>(&surface.geometry)) {
+    const double speed = length(local.direction);
+    if (!(speed > 0) || !std::isfinite(speed))
+      throw std::domain_error("Invalid ray direction in SDF coordinates");
+    local.direction = local.direction / speed;
+    const auto travel =
+        march(field->get(), local, {interval.min * speed, interval.max * speed},
+              settings);
+    if (!travel)
+      return std::nullopt;
+    const double t = *travel / speed;
+    if (!(t >= interval.min && t < interval.max))
+      return std::nullopt;
+    return Intersection{&surface, t, local.at(*travel)};
+  }
+  const auto &plane = std::get<Plane>(surface.geometry);
+  const auto &rect = plane.bounds;
+  if (local.direction[2] == 0)
+    return std::nullopt;
+  const double t = -local.origin[2] / local.direction[2];
+  if (!(t >= interval.min && t < interval.max))
+    return std::nullopt;
+  auto point = local.at(t);
+  point[2] = 0; // The intersection lies on the rectangle's local XY plane.
+  for (std::size_t axis = 0; axis < 2; ++axis)
+    if (!(std::abs(point[axis] - rect.center[axis]) <= 0.5 * rect.size[axis]))
+      return std::nullopt;
+  if (plane.disk_radius &&
+      std::hypot(point[0] - rect.center[0], point[1] - rect.center[1]) >
+          *plane.disk_radius)
+    return std::nullopt;
+  Intersection hit{&surface, t, point};
+  if (plane.texture) {
+    const auto origin = smodel::anchor_point(rect, smodel::anchors::TopLeft);
+    hit.tint = plane.texture->sample(
+        math::Vec2{{point[0] - origin[0], origin[1] - point[1]}});
+    if (hit.coverage() == 0)
+      return std::nullopt;
+  }
+  return hit;
+}
+
+ShadingPoint world_shading_point(const Intersection &hit, const math::Vec3 &normal,
+                                 double normal_offset, Material material) {
+  const auto &surface = *hit.surface;
+  // Reconstruct from the local hit to avoid cancellation on long camera rays.
+  // Project rounding in each dot product onto the normal for the shadow ray.
+  constexpr double dot_roundoff = 4 * std::numeric_limits<double>::epsilon();
+  math::Vec3 point;
+  for (std::size_t row = 0; row < 3; ++row) {
+    double coordinate = 0;
+    double magnitude = 0;
+    for (std::size_t column = 0; column < 3; ++column) {
+      const double term =
+          surface.world_from_local[row, column] * hit.local_point[column];
+      coordinate += term;
+      magnitude += std::abs(term);
+    }
+    point[row] = surface.world_origin[row] + coordinate;
+    normal_offset += std::abs(normal[row]) * dot_roundoff * magnitude;
+  }
+  auto shadow_origin = point + normal * normal_offset;
+  // Adding the world translation or the offset can round back onto the surface.
+  for (std::size_t axis = 0; axis < 3; ++axis)
+    if (normal[axis] != 0)
+      shadow_origin[axis] = std::nextafter(
+          shadow_origin[axis],
+          std::copysign(std::numeric_limits<double>::infinity(), normal[axis]));
+  for (std::size_t c = 0; c < 3; ++c)
+    material.color[c] *= hit.tint[c];
+  return {point, normal, shadow_origin, material};
+}
+
+// Independently transformed planes can round the same ray depth differently.
+// Group from the nearest depth so a chain of close hits cannot grow the group.
+double layer_depth_limit(double t) {
+  constexpr double roundoff = 8 * std::numeric_limits<double>::epsilon();
+  return t + std::max(t * roundoff, std::numeric_limits<double>::denorm_min());
+}
+} // namespace
+
+void collect_intersections(const RenderScene &scene, const Ray &ray, Interval interval,
+                           const MarchSettings &settings,
+                           std::vector<Intersection> &hits) {
+  hits.clear();
+  for (const auto &surface : scene.surfaces) {
+    const auto hit = intersect_surface(surface, ray, interval, settings);
+    if (!hit)
+      continue;
+    hits.push_back(*hit);
+    if (hit->coverage() == 1)
+      interval.max = std::min(interval.max, layer_depth_limit(hit->t));
+  }
+  if (hits.size() < 2)
+    return;
+  // An opaque hit may have shortened the interval after we recorded a farther hit.
+  std::erase_if(hits, [&](const auto &hit) { return hit.t >= interval.max; });
+  std::ranges::sort(hits, {}, &Intersection::t);
+  for (auto first = hits.begin(); first != hits.end();) {
+    const double limit = layer_depth_limit(first->t);
+    auto next = std::find_if(first + 1, hits.end(),
+                             [limit](const auto &hit) { return hit.t >= limit; });
+    // Pointers into scene.surfaces follow insertion order.
+    std::ranges::sort(first, next, {}, &Intersection::surface);
+    first = next;
+  }
+}
+
+ShadingPoint shading_point(const Intersection &hit, const Ray &ray,
+                           const MarchSettings &settings) {
+  math::Vec3 local_normal{{0, 0, 1}};
+  double local_error = 0;
+  std::size_t slot = 0;
+  const auto &surface = *hit.surface;
+  if (auto *field = std::get_if<Surface::Field>(&surface.geometry)) {
+    local_normal = gradient_at(field->get(), hit.local_point, settings.hit_epsilon);
+    const double gradient_length = length(local_normal);
+    if (!(gradient_length > 0) || !std::isfinite(gradient_length))
+      throw std::domain_error("Undefined normal at SDF hit");
+    local_normal = local_normal / gradient_length;
+    local_error = settings.hit_epsilon;
+    if (field->get().material_slot) {
+      bind_point(field->get(), hit.local_point);
+      slot = field->get().material_slot->evaluate();
+    }
+  }
+  if (slot >= surface.materials.size())
+    throw std::out_of_range(
+        std::format("Material slot {} is out of range for a surface with {} slots",
+                    slot, surface.materials.size()));
+
+  // Left-multiplying by the normal applies the inverse transpose.
+  auto normal = math::matmul(local_normal, surface.local_from_world);
+  const double normal_scale = length(normal);
+  normal = normal / normal_scale;
+  if (math::matmul(normal, ray.direction) > 0)
+    normal = -normal;
+  // Leave a few local hit tolerances so a shadow ray starts clear of the SDF.
+  const double shadow_clearance = 4 * local_error / normal_scale;
+  return world_shading_point(hit, normal, shadow_clearance, surface.materials[slot]);
+}
+
+double visibility(const RenderScene &scene, const Ray &ray, Interval interval,
+                  const MarchSettings &settings) {
+  double transmission = 1;
+  for (const auto &surface : scene.surfaces)
+    if (const auto hit = intersect_surface(surface, ray, interval, settings)) {
+      transmission *= 1 - hit->coverage();
+      if (transmission == 0)
+        break;
+    }
+  return transmission;
+}
+} // namespace render::cpu

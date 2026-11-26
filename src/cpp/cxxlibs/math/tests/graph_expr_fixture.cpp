@@ -14,7 +14,7 @@ ExprFixture make_expr_fixture() {
           [input]() mutable { input.untrack(); }};
 }
 
-std::shared_ptr<math::ComputationNode<int>>
-compose_expr(std::shared_ptr<math::ComputationNode<int>> source) {
+std::shared_ptr<math::ComputationNode<int>> compose_expr(
+    std::shared_ptr<math::ComputationNode<int>> source) {
   return (math::Expr<int>{std::move(source)} + 1).get_node();
 }

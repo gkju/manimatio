@@ -1,12 +1,15 @@
 module;
 
-#include "rust_bridge/lib.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <limits>
+#include <map>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -15,6 +18,8 @@ export module gfx;
 export import :color;
 export import :image;
 export import :raster_sdf;
+export import :typst_inputs;
+import math;
 
 export namespace gfx {
 
@@ -100,37 +105,25 @@ public:
   [[nodiscard]] const std::string &svg() const { return svg_; }
   [[nodiscard]] const TypstMetrics &metrics() const { return metrics_; }
 
-  [[nodiscard]] Result<TypstRaster> rgba(float dpi) const {
-    if (!std::isfinite(dpi) || dpi <= 0.0f) {
-      return std::unexpected(TypstError{TypstErrorStage::InvalidInput,
-                                        "DPI must be finite and positive"});
-    }
-
-    auto raw = ::rasterize_svg(svg_, dpi);
-    auto raw_error = static_cast<std::string>(raw.error);
-    if (!raw_error.empty()) {
-      return std::unexpected(
-          TypstError{TypstErrorStage::Rasterize, std::move(raw_error)});
-    }
-
-    Framebuffer<TypstRaster::encoding> frame(raw.width, raw.height);
-    if (raw.data.size() != frame.pixels.size()) {
-      return std::unexpected(
-          TypstError{TypstErrorStage::Rasterize, "RGBA buffer size mismatch"});
-    }
-    auto *channel = frame.pixels.view().data_handle();
-    for (std::size_t i = 0; i < raw.data.size(); ++i)
-      *channel++ = raw.data.data()[i] / 255.0f;
-    return std::move(frame).freeze();
-  }
+  [[nodiscard]] Result<TypstRaster> rgba(float dpi) const;
 };
 
 class TypstSource {
   std::string code_;
   float raster_dpi_ = 96.0f;
+  std::map<std::string, TypstValue> inputs_;
+
+  Result<TypstLayout> layout_code(const std::string &code) const;
 
 public:
+  TypstSource() = default;
   explicit TypstSource(std::string code) : code_(std::move(code)) {}
+
+  const std::string &code() const & { return code_; }
+  std::string code() && { return std::move(code_); }
+  float raster_dpi() const { return raster_dpi_; }
+  const auto &inputs() const & { return inputs_; }
+  auto inputs() && { return std::move(inputs_); }
 
   TypstSource &dpi(float value) & {
     raster_dpi_ = value;
@@ -142,17 +135,43 @@ public:
     return std::move(*this);
   }
 
+  // Format the source when its operands are evaluated. Typst markup in the
+  // formatted values becomes part of the document.
+  template <typename... Args>
+    requires(sizeof...(Args) > 0)
+  math::Expr<TypstSource> format(const Args &...args) const {
+    return math::apply(
+        [source = *this](auto &&...values) {
+          auto result = source;
+          result.code_ =
+              std::vformat(source.code_, std::make_format_args(values...));
+          return result;
+        },
+        detail::capture_typst_operand(args)...);
+  }
+
+  // Supply exactly these names as data. The document keeps its original source.
+  template <typename... T>
+    requires(sizeof...(T) > 0)
+  math::Expr<TypstSource> with_inputs(const TypstBinding<T> &...bindings) const {
+    std::array names{bindings.name...};
+    for (auto name = names.begin(); name != names.end(); ++name)
+      if (std::find(names.begin(), name, *name) != name)
+        throw std::invalid_argument("Duplicate Typst input: " + *name);
+    return math::apply(
+        [source = *this, names = std::move(names)](const T &...values) {
+          auto result = source;
+          result.inputs_.clear();
+          std::size_t index = 0;
+          (result.inputs_.emplace(names[index++], to_typst_value(values)), ...);
+          return result;
+        },
+        bindings.value...);
+  }
+
   // Compile the first page to SVG, retaining its physical size.
   [[nodiscard]] Result<TypstLayout> layout() const {
-    auto raw = ::layout_typst(code_);
-    auto raw_error = static_cast<std::string>(raw.error);
-    if (!raw_error.empty()) {
-      return std::unexpected(
-          TypstError{TypstErrorStage::Compile, std::move(raw_error)});
-    }
-
-    return TypstLayout(static_cast<std::string>(raw.svg),
-                       TypstMetrics{raw.width_pt, raw.height_pt});
+    return layout_code(code_);
   }
 
   [[nodiscard]] Result<TypstRaster> rgba() const {
@@ -162,10 +181,30 @@ public:
     }
     return laid_out->rgba(raster_dpi_);
   }
+
+  // Scene labels fit their contents. An explicit page setting in the source
+  // wins.
+  [[nodiscard]] Result<TypstLayout> layout_content() const {
+    return layout_code("#set page(width: auto, height: auto, margin: 0pt)\n" +
+                       code_);
+  }
 };
 
 [[nodiscard]] inline TypstSource typst(std::string code) {
   return TypstSource(std::move(code));
+}
+
+template <typename... Args>
+  requires(sizeof...(Args) > 0)
+[[nodiscard]] math::Expr<TypstSource> typst(
+    std::format_string<math::expr_value_t<Args>...> pattern, const Args &...args) {
+  return typst(std::string(pattern.get())).format(args...);
+}
+
+[[nodiscard]] inline math::Expr<TypstSource> typst(
+    const math::Expr<std::string> &code) {
+  return math::apply([](std::string text) { return typst(std::move(text)); },
+                     code);
 }
 
 inline int forty_two() { return 42; }

@@ -29,6 +29,9 @@ template <typename T>
 concept CanTranslate = requires(T &object) { object.translate(1, 2, 3); };
 
 template <typename T>
+concept CanScaleAxes = requires(T &object) { object.scale(2, 1, 1); };
+
+template <typename T>
 concept CanReadWorldTransform =
     requires(const T &object) { object.world_transform(); };
 
@@ -183,6 +186,8 @@ TEST_CASE("Transform authoring requires registration on scene objects",
   STATIC_REQUIRE(CanTranslate<Circle>);
   STATIC_REQUIRE(CanTranslate<Transformable>);
   STATIC_REQUIRE_FALSE(CanTranslate<UnregisteredTransform>);
+  STATIC_REQUIRE(CanScaleAxes<Transformable>);
+  STATIC_REQUIRE_FALSE(CanScaleAxes<UnregisteredTransform>);
   STATIC_REQUIRE(CanReadWorldTransform<Circle>);
   STATIC_REQUIRE_FALSE(CanReadWorldTransform<UnregisteredTransform>);
   STATIC_REQUIRE_FALSE(CanReadWorldTransform<Transformable>);
@@ -402,14 +407,19 @@ TEST_CASE("Member transform providers expose every frame through SObj",
   STATIC_REQUIRE_FALSE(std::is_base_of_v<Transformable, MemberTransformObject>);
   auto parent = std::make_shared<MovingObject>();
   math::Param<double> child_x{2};
+  math::Param<double> width{2};
   MemberTransformObject child;
-  child.placement.translate(child_x, 0, 0);
+  child.placement.translate(child_x, 0, 0).scale(width, 1, 0.5);
   SObj &object = child;
   object.set_parent(parent);
   const auto frames = *object.get_capability<Transform>();
   REQUIRE(frames.local_transform().evaluate()[0, 3] == 2);
   REQUIRE(frames.parent_world_transform().evaluate()[0, 3] == 1);
   REQUIRE(frames.world_transform().evaluate()[0, 3] == 3);
+  REQUIRE(frames.world_transform().evaluate()[0, 0] == 2);
+  REQUIRE(frames.world_transform().evaluate()[2, 2] == 0.5);
+  width = 3;
+  REQUIRE(frames.world_transform().evaluate()[0, 0] == 3);
   parent->x = 10;
   child_x = 4;
   REQUIRE(frames.local_transform().evaluate()[0, 3] == 4);

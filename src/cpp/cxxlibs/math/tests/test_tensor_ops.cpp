@@ -378,6 +378,7 @@ TEST_CASE("Elementwise functions agree with scalar math",
   REQUIRE(math::abs(-input)[1] == 0.5);
   REQUIRE(math::pow(input, 2)[1] == 0.25);
   REQUIRE(math::atan2(1.0, input)[0] == Catch::Approx(std::atan2(1.0, 0.25)));
+  REQUIRE(math::hypot(input, 1.0)[0] == Catch::Approx(std::hypot(0.25, 1.0)));
   REQUIRE(math::min(input, 0.3f)[1] == Catch::Approx(0.3));
   REQUIRE(math::max(0.3f, input)[0] == Catch::Approx(0.3));
   auto roots = math::sqrt(tensor<int>({4, 9}));

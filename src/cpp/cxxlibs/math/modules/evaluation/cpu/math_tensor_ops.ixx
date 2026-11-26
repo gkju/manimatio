@@ -170,9 +170,9 @@ template <typename Shape> struct static_shape {
 
 // Align trailing axes; matmul excludes its final two matrix axes first.
 template <typename Shape>
-constexpr std::size_t
-aligned_extent(const Shape &shape, std::size_t output_rank,
-               std::size_t output_axis, std::size_t excluded_axes = 0) {
+constexpr std::size_t aligned_extent(const Shape &shape, std::size_t output_rank,
+                                     std::size_t output_axis,
+                                     std::size_t excluded_axes = 0) {
   const auto source_rank =
       Shape::rank() - std::min(Shape::rank(), excluded_axes);
   return output_axis < output_rank - source_rank
@@ -285,6 +285,7 @@ MATH_SCALAR_FUNCTION(asin)
 MATH_SCALAR_FUNCTION(acos)
 MATH_SCALAR_FUNCTION(atan)
 MATH_SCALAR_FUNCTION(atan2)
+MATH_SCALAR_FUNCTION(hypot)
 MATH_SCALAR_FUNCTION(exp)
 MATH_SCALAR_FUNCTION(log)
 MATH_SCALAR_FUNCTION(sqrt)
@@ -685,6 +686,12 @@ template <typename A, typename B>
   requires detail::TensorValueOperands<A, B>
 auto atan2(const A &a, const B &b) {
   return detail::map_binary(detail::scalar_atan2{}, a, b);
+}
+
+template <typename A, typename B>
+  requires detail::TensorValueOperands<A, B>
+auto hypot(const A &a, const B &b) {
+  return detail::map_binary(detail::scalar_hypot{}, a, b);
 }
 
 template <typename A, typename B>
