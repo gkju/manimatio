@@ -14,33 +14,30 @@ import math;
 import smodel;
 
 namespace render::cpu {
-// Correlated multi-jittered camera samples. Each coarse cell gets a ray,
-// and each horizontal and vertical strip of the pixel gets one too.
-std::vector<math::Vec2> pixel_samples(std::size_t side) {
+std::vector<math::Vec2> pixel_samples(std::size_t samples_per_axis) {
   std::vector<math::Vec2> samples;
-  if (side > samples.max_size() / side)
+  if (samples_per_axis > samples.max_size() / samples_per_axis)
     throw std::length_error("Too many camera samples per pixel");
-  samples.reserve(side * side);
+  samples.reserve(samples_per_axis * samples_per_axis);
 
-  // Bit-reversal visits separated strips first (0, 2, 1, 3 for four strips).
-  // Skip indices past the last strip when side is not a power of two.
-  std::vector<std::size_t> strip_order{0};
-  strip_order.reserve(side);
-  for (auto stride = std::bit_floor(side - 1); stride; stride /= 2) {
-    const auto count = strip_order.size();
+  // Spread the offsets in neighboring cells apart to break up diagonal lines of samples.
+  std::vector<std::size_t> offset_order{0};
+  offset_order.reserve(samples_per_axis);
+  for (auto stride = std::bit_floor(samples_per_axis - 1); stride; stride /= 2) {
+    const auto count = offset_order.size();
     for (std::size_t i = 0; i < count; ++i)
-      if (strip_order[i] + stride < side)
-        strip_order.push_back(strip_order[i] + stride);
+      if (offset_order[i] + stride < samples_per_axis)
+        offset_order.push_back(offset_order[i] + stride);
   }
 
-  const double cell_width = 1.0 / double(side);
-  // Stagger x by row and y by column. The offsets 1..side divided by side+1
-  // stay in their fine strips and leave equal gaps at the cell boundaries.
-  const double strip_spacing = 1.0 / (double(side) + 1.0);
-  for (std::size_t row = 0; row < side; ++row) {
-    const double x_in_cell = double(strip_order[row] + 1) * strip_spacing;
-    for (std::size_t col = 0; col < side; ++col) {
-      const double y_in_cell = double(side - strip_order[col]) * strip_spacing;
+  // Place one sample in each grid cell. Stagger x by row and y by column so
+  // no two samples in the pixel share an x or y coordinate.
+  const double cell_width = 1.0 / double(samples_per_axis);
+  const double offset_spacing = 1.0 / (double(samples_per_axis) + 1.0);
+  for (std::size_t row = 0; row < samples_per_axis; ++row) {
+    const double x_in_cell = double(offset_order[row] + 1) * offset_spacing;
+    for (std::size_t col = 0; col < samples_per_axis; ++col) {
+      const double y_in_cell = double(samples_per_axis - offset_order[col]) * offset_spacing;
       samples.push_back(math::Vec2{{(double(col) + x_in_cell) * cell_width,
                                     (double(row) + y_in_cell) * cell_width}});
     }
@@ -63,6 +60,7 @@ CameraRays camera_rays(const smodel::Camera3D &camera, double width,
     throw std::invalid_argument("Invalid camera clipping planes");
   const auto linear = placement.linear_part();
   rays.center.origin = placement.translation_part();
+  // Leave the direction unnormalized so the ray parameter measures depth along the camera's forward axis.
   rays.center.direction = math::matmul(linear, smodel::Camera3D::forward);
   double pixel_size;
   if (perspective) {
@@ -72,12 +70,12 @@ CameraRays camera_rays(const smodel::Camera3D &camera, double width,
           "Perspective FOV must be between zero and pi");
     pixel_size = 2 * std::tan(perspective->vertical_fov / 2) / height;
   } else {
-    // Fit the entire frame using square pixels at any target aspect ratio.
     const auto &rect = camera.frame.rect;
     if (!(rect.size[0] > 0 && rect.size[1] > 0) ||
         !std::isfinite(rect.size[0]) || !std::isfinite(rect.size[1]) ||
         !std::isfinite(rect.center[0]) || !std::isfinite(rect.center[1]))
       throw std::invalid_argument("Orthographic frame needs positive extents");
+    // Use the larger scale so square pixels cover the whole camera frame.
     pixel_size = std::max(rect.size[0] / width, rect.size[1] / height);
     rays.center.origin =
         rays.center.origin +

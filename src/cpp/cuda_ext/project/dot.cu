@@ -5,8 +5,6 @@
 namespace {
 constexpr unsigned dot_block_size = 256;
 
-// One block keeps the sample's reduction self-contained. Every thread reaches
-// the barriers, including threads with no input elements.
 __global__ void dot_kernel(const float *left, const float *right, size_t count,
                            float *output) {
   __shared__ float partial_sums[dot_block_size];
@@ -56,7 +54,6 @@ extern "C" int cuda_dot_f32(const float *left, const float *right, size_t count,
   auto *device_right = device_storage + count;
   auto *device_output = device_storage + 2 * count;
 
-  // Stop on the first failure, but always release the allocation below.
   status = cudaMemcpy(device_left, left, count * sizeof(float),
                       cudaMemcpyHostToDevice);
   if (status == cudaSuccess)

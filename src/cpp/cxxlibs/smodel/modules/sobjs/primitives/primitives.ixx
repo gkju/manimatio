@@ -30,7 +30,6 @@ public:
   static constexpr double edge_length = 2.0;
 };
 
-// Surface content and its instance bindings can also come from a custom SObj.
 class Surface final : public CapSet<Surface, Transform, RenderDescription>,
                       public Transformable {
 public:

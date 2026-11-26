@@ -73,7 +73,8 @@ Distances are negative inside. `SDFKind::Estimate` is the default.
 Mark a true local distance with `SDFKind::Exact`. Estimates use damped
 steps, a gradient-based proximity check, and refinement across observed sign
 changes. A heuristic can still miss a feature if it steps across both sides.
-`MarchSettings` controls the local hit tolerance, step budget, and damping.
+`MarchSettings::step_fraction` defaults to 0.8, so the marcher advances by
+80% of each estimated distance. Exact SDFs use the full distance.
 Exhausting the budget returns a miss. On an unbounded ray, a positive estimate
 that grows and then overflows also gives a miss. A nonfinite first sample or
 NaN indicates an invalid field.

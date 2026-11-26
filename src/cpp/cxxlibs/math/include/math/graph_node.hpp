@@ -34,7 +34,7 @@ protected:
 
 public:
   GraphNode() = default;
-  // Dependents borrow this address, so nodes must stay in place.
+  // Other nodes store this address when they register a dependency.
   GraphNode(const GraphNode &) = delete;
   GraphNode &operator=(const GraphNode &) = delete;
   GraphNode(GraphNode &&) = delete;
@@ -45,10 +45,8 @@ public:
   virtual NodeType get_node_type() const = 0;
   virtual NodeDesc describe() const = 0;
 
-  // Reverse edges borrow dependent nodes. Keep operands alive and detach before
-  // destroying or rewiring their dependent. node_inputs.hpp handles fixed
-  // operands, including null checks and rollback if registration throws.
-  // Each successful add needs one remove, including repeated operands.
+  // The dependent must keep its operands alive and remove one registration per
+  // operand before rewiring or destruction. NodeInputs does this for fixed operands.
   void add_dependent(const GraphNode *dependent) const {
     dependents.push_back(dependent);
   }

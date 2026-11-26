@@ -26,8 +26,8 @@ std::size_t Animator::for_each_frame(double fps,
   if (length == 0)
     return 0;
 
-  // A tracked Param still has a stored value that becomes visible on untrack().
-  // Save both so rendering cannot change what the caller sees afterwards.
+  // A tracked clock has both a source expression and a stored time. Untrack
+  // it to save the stored time, then restore both after rendering.
   const auto previous_source = clock_.tracked_expression();
   clock_.untrack();
   const double previous_time = clock_.get();

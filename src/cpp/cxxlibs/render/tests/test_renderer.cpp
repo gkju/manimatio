@@ -27,10 +27,7 @@ struct RenderOnlyObject
   explicit RenderOnlyObject(smodel::RenderDescription desc)
       : description(std::move(desc)) {}
 
-  smodel::RenderDescription capability(
-      std::type_identity<smodel::RenderDescription>) const {
-    return description;
-  }
+  smodel::RenderDescription capability(std::type_identity<smodel::RenderDescription>) const { return description; }
 };
 
 auto surface(smodel::render_desc_t geometry, smodel::Material material) {

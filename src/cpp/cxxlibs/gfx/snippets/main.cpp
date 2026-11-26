@@ -65,9 +65,8 @@ std::vector<float> align_mono_sdf(const gfx::esdt::DistanceField &distances,
 }
 
 // Place the color field independently of its distance field.
-gfx::Image<gfx::encodings::SRGB> align_colors(
-    const gfx::Image<gfx::encodings::SRGB> &colors, int canvas_w, int canvas_h,
-    Align align) {
+gfx::Image<gfx::encodings::SRGB> align_colors(const gfx::Image<gfx::encodings::SRGB> &colors, int canvas_w,
+                                              int canvas_h, Align align) {
   gfx::Framebuffer<gfx::encodings::SRGB> canvas(canvas_w, canvas_h);
   int img_w = colors.width();
   int img_h = colors.height();

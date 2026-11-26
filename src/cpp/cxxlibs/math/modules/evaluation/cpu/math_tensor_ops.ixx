@@ -18,7 +18,6 @@ import :tensor;
 import :vec;
 import :matrix;
 
-// Shape inference and CPU kernels also serve the intrinsic evaluators.
 export namespace math {
 // Ordered contraction axes; left and right lists are paired by position.
 template <std::size_t... I> using axes = std::index_sequence<I...>;
@@ -149,7 +148,7 @@ constexpr std::size_t broadcast_extent(std::size_t a, std::size_t b) {
   throw std::invalid_argument("Incompatible broadcast dimensions");
 }
 
-// Keep what the types prove; dynamic compatibility is checked at evaluation.
+// When one size is unknown, a known size other than 1 fixes the output size.
 constexpr std::size_t static_broadcast_extent(std::size_t a, std::size_t b) {
   if (a == DynExtent && b == DynExtent)
     return DynExtent;
@@ -180,8 +179,6 @@ constexpr std::size_t aligned_extent(const Shape &shape, std::size_t output_rank
              : shape.extent(output_axis - (output_rank - source_rank));
 }
 
-// Static and runtime inference share alignment, but handle unknown sizes
-// differently through the supplied extent combiner.
 template <typename LeftShape, typename RightShape, typename Combine>
 constexpr auto broadcast_dimensions(const LeftShape &left_shape,
                                     const RightShape &right_shape,
@@ -219,9 +216,7 @@ template <typename A, typename B> auto broadcast_shape(const A &a, const B &b) {
 
 // Map an output coordinate back to an operand; singleton axes use index zero.
 template <typename T, std::size_t Rank>
-decltype(auto)
-broadcast_read(const T &value,
-               const std::array<std::size_t, Rank> &output_index) {
+decltype(auto) broadcast_read(const T &value, const std::array<std::size_t, Rank> &output_index) {
   if constexpr (!TensorLike<T>) {
     return (value);
   } else {
@@ -385,7 +380,7 @@ template <std::size_t... I> struct axis_list<axes<I...>> {
   static constexpr std::array<std::size_t, sizeof...(I)> values{I...};
 };
 
-// Compute free axes once; output elements reuse the same index map.
+// Uncontracted axes keep their original order in the output.
 template <std::size_t Rank, std::size_t Count>
 constexpr auto free_axes(std::span<const std::size_t> contracted_axes) {
   static_assert(Count <= Rank);
@@ -400,7 +395,7 @@ constexpr auto free_axes(std::span<const std::size_t> contracted_axes) {
   return remaining_axes;
 }
 
-// Validate axis lists once; repeated evaluations reuse these index maps.
+// An expression can reuse its axis lists every time it evaluates.
 template <std::size_t LeftRank, std::size_t RightRank, std::size_t Count>
   requires(Count <= LeftRank && Count <= RightRank)
 struct ContractionAxes {
@@ -418,11 +413,10 @@ struct ContractionAxes {
   }
 };
 
-// Free left axes precede free right axes in both static and runtime shapes.
+// List the uncontracted axes from the left operand first, then the right.
 template <typename LeftShape, typename RightShape, std::size_t Count>
-constexpr auto contraction_dimensions(
-    const LeftShape &left_shape, const RightShape &right_shape,
-    const ContractionAxes<LeftShape::rank(), RightShape::rank(), Count> &axes) {
+constexpr auto contraction_dimensions(const LeftShape &left_shape, const RightShape &right_shape,
+                                      const ContractionAxes<LeftShape::rank(), RightShape::rank(), Count> &axes) {
   std::array<std::size_t, LeftShape::rank() + RightShape::rank() - 2 * Count>
       output_sizes{};
   std::size_t output_axis = 0;
@@ -433,8 +427,6 @@ constexpr auto contraction_dimensions(
   return output_sizes;
 }
 
-// Pair reduction axes by list position; retain free left axes, then free right
-// axes, in their original order.
 template <typename LA, typename RA, TensorLike A, TensorLike B>
 consteval auto contraction_dimensions() {
   using LeftShape = shape_t<A>;

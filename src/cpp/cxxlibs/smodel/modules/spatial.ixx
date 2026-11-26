@@ -19,8 +19,7 @@ class Transform;
 
 enum class CoordinateSpace { Local, Global };
 
-// Positions, not directions. Local coordinates belong to the object used to
-// convert them; the type does not identify a particular object.
+// A local position is relative to the object supplied at conversion time.
 template <CoordinateSpace Space> struct Coordinates {
   math::Vec3 value{};
 
@@ -67,10 +66,10 @@ inline constexpr math::Matrix<double, 4, 3> append_zero_w{{
     0, 0, 0}};
 // clang-format on
 
-// (x, y, z, w) -> (x, y, z); division by w is a separate step.
+// Selects (x, y, z) before the perspective divide.
 inline constexpr auto select_xyz = append_zero_w.transpose();
 
-// Dot with xyzw to select w; an outer product places a vector in column 3.
+// A dot product with this axis reads w. An outer product with it writes the last matrix column.
 inline constexpr math::Vec<double, 4> w_axis{{0, 0, 0, 1}};
 } // namespace smodel::detail::homogeneous
 
@@ -192,8 +191,7 @@ public:
     if (!has_affine_form())
       return Transform{math::inverse(values_)};
 
-    // For an affine transform L*x + t, the inverse maps y to L^-1*(y - t).
-    // Only the 3x3 linear part L needs a matrix solve.
+    // Invert the 3×3 separately so a large translation cannot affect the singularity check.
     const auto translation = translation_part();
     for (std::size_t axis = 0; axis < 3; ++axis)
       if (!std::isfinite(translation[axis]))
@@ -221,8 +219,8 @@ public:
                        projected[2] / projected[3]}};
   }
 
-  // Transform a tangent at a point: projective scaling varies with position.
-  // Differentiating xyz/w preserves the usual affine vector transform.
+  // Under perspective, a direction depends on where it starts. Differentiate
+  // the projected position (xyz/w) at that point.
   math::Vec3 direction(math::Vec3 vector, math::Vec3 at_point = {}) const {
     const auto point = homogeneous(
         math::Vec<double, 4>{{at_point[0], at_point[1], at_point[2], 1}});
@@ -236,16 +234,15 @@ public:
 
 private:
   // Keep a small translation term when two much larger terms cancel in -L^-1*t.
-  static double inverse_translation_component(
-      const math::Matrix<double, 3, 3> &inverse_linear, std::size_t row,
-      const math::Vec3 &translation) {
+  static double inverse_translation_component(const math::Matrix<double, 3, 3> &inverse_linear, std::size_t row,
+                                              const math::Vec3 &translation) {
     long double sum = 0, correction = 0;
     for (std::size_t axis = 0; axis < 3; ++axis) {
       const long double coefficient = -inverse_linear[row, axis];
       const long double offset = translation[axis];
       const long double term = coefficient * offset;
       const long double next = sum + term;
-      // Neumaier summation also works on platforms where long double is double.
+      // Recover what rounded away in the addition and multiplication.
       correction += std::abs(sum) >= std::abs(term) ? (sum - next) + term
                                                     : (term - next) + sum;
       correction += std::fma(coefficient, offset, -term);
@@ -261,7 +258,7 @@ private:
   template <typename Scalar>
   static constexpr auto from_entries(const Scalar (&entries)[4][4]) {
     if constexpr (math::IsExpr<Scalar>) {
-      // Fixed-size matrix construction keeps CPU evaluation in inline storage.
+      // Construct a Matrix4x4 directly so evaluating it needs no tensor allocation.
       auto matrix = [&]<std::size_t... I>(std::index_sequence<I...>) {
         using Constructor = math::Intrinsic<
             math::IntrinsicOpType::TensorConstruct,
@@ -343,8 +340,7 @@ auto transform_position(const T &transform, const Position &position) {
 
 export namespace smodel {
 
-// Compose through MatMul so graph readers see a matrix product, not an opaque
-// call.
+// Keep matrix multiplication visible in the expression graph.
 template <typename A, typename B>
   requires((math::IsExpr<A> || math::IsExpr<B>) &&
            std::same_as<math::expr_value_t<A>, Transform> &&
@@ -368,8 +364,7 @@ template <typename T, typename Position>
            std::same_as<math::expr_value_t<Position>, GlobalCoordinates>)
 auto to_local(const T &local_to_global, const Position &position) {
   if constexpr (math::IsExpr<T>) {
-    // There is no inverse intrinsic yet; keep its inputs observable in a CPU
-    // apply node. The point transform itself still uses numeric intrinsics.
+    // Use a CPU callback until the graph has an inverse intrinsic.
     const auto inverse = math::apply(
         [](const Transform &transform) { return transform.inverse(); },
         local_to_global);
@@ -380,8 +375,7 @@ auto to_local(const T &local_to_global, const Position &position) {
   }
 }
 
-// Retain these expressions in render/export descriptors. Reparenting requires
-// querying the capability again; Param updates still reach the captured graph.
+// These expressions follow Param updates. Request new frames after reparenting an object.
 class TransformFrames {
   math::Expr<Transform> local_;
   math::Expr<Transform> parent_world_;
@@ -397,7 +391,7 @@ public:
       : local_(std::move(local)), parent_world_(std::move(parent_world)),
         world_(parent_world_ * local_) {}
 
-  // Object-local -> parent, parent -> world, and object-local -> world.
+  // Maps positions from the object's coordinates into its parent's frame.
   math::Expr<Transform> local_transform() const { return local_; }
   math::Expr<Transform> parent_world_transform() const { return parent_world_; }
   math::Expr<Transform> world_transform() const { return world_; }
@@ -414,8 +408,7 @@ public:
   }
 };
 
-// Rect is in local XY coordinates; the transform places it in world space.
-// A frame can also be a layout target. It does not imply clipping.
+// A frame places a local XY rectangle in the scene. Content may extend past its bounds.
 class Frame {
 public:
   Rect rect;

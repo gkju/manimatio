@@ -32,12 +32,10 @@ struct Plane {
   std::optional<Texture> texture;
 };
 struct Surface {
-  // SDF coordinate Params belong to the prepared scene; planes are fixed for a
-  // frame.
+  // PreparedScene owns the SDF and its coordinate Params.
   using Field = std::reference_wrapper<smodel::SdfRenderDesc>;
   std::variant<Plane, Field> geometry;
   math::Vec3 world_origin;
-  // Linear maps between the surface axes and world axes.
   math::Matrix<double, 3, 3> world_from_local, local_from_world;
   std::vector<Material> materials;
 };
@@ -59,8 +57,7 @@ struct CameraRays {
   Interval clip;
   bool perspective;
 
-  // Pixel offsets shift the origin of an orthographic ray, or the direction
-  // of a perspective ray. Its parameter always measures camera-local depth.
+  // Pixel offsets from the image center, with y increasing upward.
   Ray at(double x, double y) const {
     auto ray = center;
     auto &component = perspective ? ray.direction : ray.origin;
@@ -87,7 +84,6 @@ inline double length(const math::Vec3 &v) {
   return std::hypot(v[0], v[1], v[2]);
 }
 
-// Object and camera placements use affine frames in the CPU renderer.
 void require_affine(const smodel::Transform &transform);
 CameraRays camera_rays(const smodel::Camera3D &camera, double width,
                        double height);

@@ -16,21 +16,20 @@ import :spatial;
 import :layout;
 
 export namespace smodel {
-// Exact fields give the signed distance to the nearest surface in object space.
-// An estimate can be a conservative bound or a heuristic.
+// Exact gives the signed distance to the nearest surface in local units.
+// An estimate may overstep the surface.
 enum class SDFKind { Estimate, Exact };
 
 struct SdfRenderDesc {
   math::Expr<double> expr;
   SDFKind kind = SDFKind::Estimate;
-  // The field owns its local sampling coordinates independently of animation.
+  // The renderer sets these to the sample position in the object's local coordinates.
   math::Param<double> x, y, z;
-  // A compound field can select a material at the hit point.
+  // Material index at the hit point. Omit to use slot zero.
   std::optional<math::Expr<std::size_t>> material_slot;
 };
 
-// The builder gets Expr handles. The renderer keeps the writable coordinate
-// Params.
+// Call distance once to build the expression from local x, y and z.
 template <typename F>
 SdfRenderDesc make_sdf(F &&distance, SDFKind kind = SDFKind::Estimate) {
   math::Param<double> x, y, z;
@@ -56,7 +55,7 @@ struct RectangleDesc {
   Rect rect;
 };
 
-// Drawings use the object's front frame: right is +X and up is +Z.
+// The disk lies in the local XZ plane, with +Z up.
 struct DiskDesc {
   math::Expr<double> radius{1.0};
 };

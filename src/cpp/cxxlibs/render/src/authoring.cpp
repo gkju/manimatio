@@ -3,8 +3,7 @@ module;
 #include <filesystem>
 #include <format>
 
-// Scene declares these methods. Their definitions use the renderer and image
-// writers.
+// Scene's render methods live here so only this implementation imports render.
 module smodel;
 import render;
 

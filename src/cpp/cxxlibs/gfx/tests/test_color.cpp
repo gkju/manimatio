@@ -134,7 +134,7 @@ TEST_CASE(
 
   const Color<p3_nits, double> red{100, 0, 0};
   const Color<encodings::LinearRec2020Nits, double> converted{red};
-  REQUIRE(converted[2] < -0.1); // P3 red really lies outside Rec.2020.
+  REQUIRE(converted[2] < -0.1); // P3 red lies outside Rec.2020.
   REQUIRE_THROWS_AS((Color<encodings::Rec2100PQ, double>{red}),
                     std::domain_error);
 

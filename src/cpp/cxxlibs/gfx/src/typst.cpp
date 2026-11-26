@@ -18,8 +18,7 @@ module gfx;
 
 namespace gfx {
 namespace {
-rust::Box<::TypstInputs> native_inputs(
-    const std::map<std::string, TypstValue> &bindings) {
+rust::Box<::TypstInputs> native_inputs(const std::map<std::string, TypstValue> &bindings) {
   auto inputs = ::new_typst_inputs();
   for (const auto &[name, input] : bindings)
     std::visit(

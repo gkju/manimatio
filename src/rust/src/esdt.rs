@@ -291,8 +291,8 @@ fn esdt1d(
     }
 }
 
-// Extend source pixel indices instead of colors. Covered pixels keep their own
-// index, so translucent RGB cannot be overwritten by a neighboring opaque seed.
+// Partly transparent pixels keep their own color. Fully transparent pixels
+// take their color from a pixel near the outline.
 pub fn color_sources(
     width: usize,
     height: usize,
@@ -330,7 +330,7 @@ pub fn color_sources(
     sources
 }
 
-// Row/column extension supplies a covered pixel at each sampled boundary point.
+// Fill gaps with the nearest source along this row or column.
 fn fill_seed_line(seeds: &mut [usize], offset: usize, stride: usize, length: usize) {
     let mut previous = None;
     for position in 0..length {

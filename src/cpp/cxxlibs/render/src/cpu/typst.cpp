@@ -15,8 +15,7 @@ import smodel;
 namespace render::cpu {
 namespace {
 gfx::Image<RenderTarget::encoding> scene_image(const gfx::TypstRaster &raster) {
-  // SVG colors are sRGB swatches. Use their linear values as scene colors,
-  // with SVG white at one, before converting to the renderer's primaries.
+  // Treat SVG white as scene-linear white (1) when converting the page to ACEScg.
   constexpr auto premult = gfx::AlphaMode::PremultipliedLinear;
   using LinearSRGB = gfx::Color<gfx::encodings::LinearSRGB.with_alpha(premult)>;
   using SceneRGB =
@@ -59,6 +58,8 @@ math::Expr<PreparedScene::RasterPage> prepare_typst(const smodel::TypstDesc &doc
 
 Plane::Texture::Texture(PreparedScene::RasterPage &&page)
     : image(std::move(page.image)) {
+  // SVG rasterization rounds the image dimensions up to whole pixels. Using
+  // the original DPI keeps the text at its authored size.
   if (page.dpi)
     pixels_per_unit = math::Vec2{{*page.dpi, *page.dpi}};
   else

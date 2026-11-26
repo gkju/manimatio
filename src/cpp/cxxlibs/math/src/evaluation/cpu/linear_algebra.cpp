@@ -19,37 +19,36 @@ template <typename T>
 void check_inverse(std::span<const T> matrix, std::span<const T> inverse,
                    std::size_t size) {
   const auto tolerance = 8.L * size * std::numeric_limits<T>::epsilon();
-  // A small inverse entry lost to underflow can spoil just one of the products.
   const auto check_identity = [&](auto left, auto right) {
     for (std::size_t row = 0; row < size; ++row) {
       for (std::size_t column = 0; column < size; ++column) {
-        long double sum = 0, sum_abs_products = 0;
-        T element_sum = 0;
+        long double reference_sum = 0, sum_abs_products = 0;
+        T matmul_sum = 0;
         for (std::size_t k = 0; k < size; ++k) {
           const T a = left[row * size + k], b = right[k * size + column];
-          // matmul multiplies and accumulates in T. A wide residual alone
-          // can hide overflow when large terms cancel.
+          // Check each product in the type matmul uses. It can overflow even
+          // when the final sum fits.
           const T product = a * b;
           if (!std::isfinite(product))
             throw std::domain_error("Matrix inverse product is not finite");
-          element_sum += product;
-          const long double wide_product = static_cast<long double>(a) * b;
-          sum += wide_product;
-          sum_abs_products += std::abs(wide_product);
+          matmul_sum += product;
+          const long double reference_product = static_cast<long double>(a) * b;
+          reference_sum += reference_product;
+          sum_abs_products += std::abs(reference_product);
         }
         const auto expected = row == column ? 1.L : 0.L;
-        const auto roundoff = tolerance * sum_abs_products;
-        // Roundoff must leave the diagonal 1 distinguishable from 0.
-        // Off the diagonal, large terms can cancel exactly in a simple shear.
-        const auto error = std::max(std::abs(sum - expected),
-                                    std::abs(element_sum - expected));
-        if (!std::isfinite(element_sum) || !std::isfinite(sum) ||
-            !std::isfinite(roundoff) || (row == column && roundoff >= 1) ||
-            error > std::max(tolerance, roundoff))
+        const auto roundoff_bound = tolerance * sum_abs_products;
+        const auto error = std::max(std::abs(reference_sum - expected),
+                                    std::abs(matmul_sum - expected));
+        // A diagonal error bound of 1 would accept 0 where the identity needs 1.
+        if (!std::isfinite(matmul_sum) || !std::isfinite(reference_sum) ||
+            !std::isfinite(roundoff_bound) || (row == column && roundoff_bound >= 1) ||
+            error > std::max(tolerance, roundoff_bound))
           throw std::domain_error("Matrix inverse is numerically unreliable");
       }
     }
   };
+  // Rounding an inverse entry to zero can spoil only one multiplication order.
   check_identity(matrix, inverse);
   check_identity(inverse, matrix);
 }
@@ -61,8 +60,8 @@ void solve_identity(std::span<const T> matrix, std::span<T> inverse,
     if (!std::isfinite(value))
       throw std::domain_error("Cannot invert a nonfinite matrix");
 
-  // Avoid row equilibration: it can erase small but significant input terms.
-  // Long double gives the factors and solves extra range where available.
+  // Scaling each row to unit size can round a small entry to zero. Factor
+  // the original entries in long double.
   std::vector<long double> factors(matrix.begin(), matrix.end());
   std::vector<std::size_t> row_order(size);
   std::iota(row_order.begin(), row_order.end(), std::size_t{});
@@ -96,7 +95,8 @@ void solve_identity(std::span<const T> matrix, std::span<T> inverse,
     }
   }
 
-  // Each inverse column solves L * U * x = P * e_column.
+  // Solve for one column of the identity at a time. row_order applies the
+  // pivot swaps to that column.
   std::vector<long double> solution(size);
   for (std::size_t column = 0; column < size; ++column) {
     for (std::size_t row = 0; row < size; ++row) {

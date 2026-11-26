@@ -26,7 +26,7 @@ struct PreparedScene {
   struct RasterPage {
     smodel::Frame frame;
     gfx::Image<RenderTarget::encoding> image;
-    // An SVG raster can end in a partial texel. Plain images fill the frame.
+    // Pixels per inch of the original page. Omit to fit the image to the frame.
     std::optional<float> dpi;
   };
   using Geometry = std::variant<smodel::SdfRenderDesc, smodel::RectangleDesc,
@@ -49,25 +49,25 @@ struct PreparedScene {
 };
 
 struct MarchSettings {
-  // Distances and the normal difference interval are measured in object space.
+  // Surface hit tolerance in the object's local units.
   double hit_epsilon = 1e-4;
+  // Maximum marching steps per ray through one SDF.
   std::size_t max_steps = 192;
-  double estimate_step_scale = 0.8;
+  // Fraction of the estimated distance to march, in (0, 1]. Exact SDFs use the full distance.
+  double step_fraction = 0.8;
 };
 
-// Capture object descriptions and their current parent chains once per edit.
+// Prepare again after adding objects, reparenting them, or replacing their expressions.
 PreparedScene prepare(const smodel::Scene &scene);
 
-// Trace samples_per_axis² rays per pixel. One ray samples the pixel center.
-void render_frame(
-    PreparedScene &scene, const smodel::Camera3D &camera, RenderTarget &target,
-    const MarchSettings &settings = {},
-    std::size_t samples_per_axis = smodel::RenderOptions{}.samples_per_axis);
+// With one sample per axis, each ray passes through the pixel center.
+void render_frame(PreparedScene &scene, const smodel::Camera3D &camera, RenderTarget &target,
+                  const MarchSettings &settings = {},
+                  std::size_t samples_per_axis = smodel::RenderOptions{}.samples_per_axis);
 
 // Check the destination and create its parent directories before tracing.
 void prepare_frame_path(const std::filesystem::path &file);
 
-// EXR retains scene-linear RGBA. PNG applies the sRGB display view over a
-// backdrop.
+// EXR stores scene-linear RGBA. PNG shows the frame over a dark background in sRGB.
 void write_frame(const std::filesystem::path &file, const RenderTarget &frame);
 } // namespace render

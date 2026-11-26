@@ -1,4 +1,5 @@
 BasedOnStyle: LLVM
-ColumnLimit: 88
-# Wrap the parameters before separating a function name from its return type.
+ColumnLimit: 115
+AllowAllParametersOfDeclarationOnNextLine: false
+PenaltyBreakOpenParenthesis: 50
 PenaltyReturnTypeOnItsOwnLine: 1000000

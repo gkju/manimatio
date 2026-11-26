@@ -135,8 +135,7 @@ public:
     return std::move(*this);
   }
 
-  // Format the source when its operands are evaluated. Typst markup in the
-  // formatted values becomes part of the document.
+  // Formatted values become Typst source and may contain markup.
   template <typename... Args>
     requires(sizeof...(Args) > 0)
   math::Expr<TypstSource> format(const Args &...args) const {
@@ -150,7 +149,7 @@ public:
         detail::capture_typst_operand(args)...);
   }
 
-  // Supply exactly these names as data. The document keeps its original source.
+  // Replace sys.inputs with these named values, keeping the source text intact.
   template <typename... T>
     requires(sizeof...(T) > 0)
   math::Expr<TypstSource> with_inputs(const TypstBinding<T> &...bindings) const {
@@ -182,8 +181,7 @@ public:
     return laid_out->rgba(raster_dpi_);
   }
 
-  // Scene labels fit their contents. An explicit page setting in the source
-  // wins.
+  // Fit the page to its contents by default. The document can override this page size.
   [[nodiscard]] Result<TypstLayout> layout_content() const {
     return layout_code("#set page(width: auto, height: auto, margin: 0pt)\n" +
                        code_);
@@ -196,13 +194,12 @@ public:
 
 template <typename... Args>
   requires(sizeof...(Args) > 0)
-[[nodiscard]] math::Expr<TypstSource> typst(
-    std::format_string<math::expr_value_t<Args>...> pattern, const Args &...args) {
+[[nodiscard]] math::Expr<TypstSource> typst(std::format_string<math::expr_value_t<Args>...> pattern,
+                                            const Args &...args) {
   return typst(std::string(pattern.get())).format(args...);
 }
 
-[[nodiscard]] inline math::Expr<TypstSource> typst(
-    const math::Expr<std::string> &code) {
+[[nodiscard]] inline math::Expr<TypstSource> typst(const math::Expr<std::string> &code) {
   return math::apply([](std::string text) { return typst(std::move(text)); },
                      code);
 }

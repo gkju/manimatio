@@ -222,8 +222,7 @@ impl MemoryWorld {
 
     fn compile(&self) -> SourceResult<PagedDocument> {
         let document = typst::compile(self).output;
-        // Keep recently used layouts, including shared work between captions.
-        // Otherwise every distinct animation frame stays in Typst's global cache.
+        // Drop entries unused for ten compilations so old captions don't fill the cache.
         comemo::evict(10);
         document
     }

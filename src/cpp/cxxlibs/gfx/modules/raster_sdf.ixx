@@ -18,10 +18,8 @@ import :image;
 
 namespace gfx::detail {
 
-// Read logical indices: an image may be strided. Coverage stays floating-point.
 template <ColorEncoding Encoding, std::floating_point Channel>
-std::expected<std::vector<float>, std::string> esdt_coverage(
-    const Image<Encoding, Channel> &image) {
+std::expected<std::vector<float>, std::string> esdt_coverage(const Image<Encoding, Channel> &image) {
   constexpr auto max_dimension = std::numeric_limits<std::uint32_t>::max();
   if (image.width() == 0 || image.height() == 0 ||
       image.width() > max_dimension || image.height() > max_dimension)
@@ -29,6 +27,7 @@ std::expected<std::vector<float>, std::string> esdt_coverage(
   std::vector<float> coverage;
   coverage.reserve(image.pixels.size() / 4);
   const auto pixels = image.pixels.view();
+  // An image view can be strided. Pack its alpha values in row order for Rust.
   for (std::size_t row = 0; row < image.height(); ++row) {
     for (std::size_t column = 0; column < image.width(); ++column) {
       const auto alpha = pixels[row, column, 3];
@@ -53,20 +52,19 @@ auto copy_raster(std::span<const T> values, std::size_t width,
 
 export namespace gfx::esdt {
 
-// Signed distance in raster pixels: negative inside, positive outside.
+// Signed distance in pixels, negative inside the shape.
 using DistanceField = math::Tensor<float, math::DynExtent, math::DynExtent>;
 
 struct DistanceTransform {
   DistanceField distances;
-  // Flat source pixel indices for extending RGB; SIZE_MAX means no coverage.
+  // color_sources[row, column] tells which input pixel supplies RGB at that output position.
+  // The value is source_row * width + source_column, or SIZE_MAX if the whole image is transparent.
   math::Tensor<std::size_t, math::DynExtent, math::DynExtent> color_sources;
 };
 
-// Alpha is interpreted as shape coverage. Reuse with images of the same
-// coverage.
+// Images with the same alpha values can share this distance transform.
 template <ColorEncoding Encoding, std::floating_point Channel>
-std::expected<DistanceTransform, std::string> distance_transform(
-    const Image<Encoding, Channel> &image) {
+std::expected<DistanceTransform, std::string> distance_transform(const Image<Encoding, Channel> &image) {
   auto coverage = detail::esdt_coverage(image);
   if (!coverage)
     return std::unexpected(coverage.error());
@@ -87,10 +85,8 @@ std::expected<DistanceTransform, std::string> distance_transform(
           image.height())};
 }
 
-// Distance-only callers need not retain color source indices.
 template <ColorEncoding Encoding, std::floating_point Channel>
-std::expected<DistanceField, std::string> alpha_sdf(
-    const Image<Encoding, Channel> &image) {
+std::expected<DistanceField, std::string> alpha_sdf(const Image<Encoding, Channel> &image) {
   auto coverage = detail::esdt_coverage(image);
   if (!coverage)
     return std::unexpected(coverage.error());
@@ -106,13 +102,10 @@ std::expected<DistanceField, std::string> alpha_sdf(
                                     image.width(), image.height());
 }
 
-// Transparent pixels sample RGB at the ESDT boundary. Covered pixels retain
-// their own straight color, including translucent artwork; alpha is unchanged.
+// Copy edge colors into fully transparent pixels while preserving their zero alpha.
 template <ColorEncoding Encoding, std::floating_point Channel>
-std::expected<Image<Encoding.with_alpha(AlphaMode::Straight), Channel>,
-              std::string>
-propagate_colors(const Image<Encoding, Channel> &image,
-                 const DistanceTransform &transform) {
+auto propagate_colors(const Image<Encoding, Channel> &image, const DistanceTransform &transform)
+    -> std::expected<Image<Encoding.with_alpha(AlphaMode::Straight), Channel>, std::string> {
   if (transform.color_sources.extent(0) != image.height() ||
       transform.color_sources.extent(1) != image.width())
     return std::unexpected(

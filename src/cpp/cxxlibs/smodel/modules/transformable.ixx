@@ -38,8 +38,7 @@ concept TransformAuthor = !std::derived_from<T, SObj> || TransformOwner<T>;
 export namespace smodel {
 
 // An object without a local frame shares its nearest ancestor's world frame.
-inline std::optional<math::Expr<Transform>> nearest_world_transform(
-    std::shared_ptr<const SObj> object) {
+inline std::optional<math::Expr<Transform>> nearest_world_transform(std::shared_ptr<const SObj> object) {
   for (; object; object = object->parent())
     if (auto frames = object->get_capability<Transform>())
       return frames->world_transform();
@@ -107,32 +106,32 @@ private:
     if (position.same_inputs(resolved_.origin))
       return resolved_.transform;
 
-    // Replace only the authored translation entries. The other columns carry
-    // rotation, scale and shear. Position is Euclidean, so the column uses w*x.
+    // Keep the original matrix entries for every axis the caller left alone.
     using namespace detail::homogeneous;
-    math::Matrix4x4 keep;
-    std::fill_n(keep.view().data_handle(), keep.size(), 1.);
+    math::Matrix4x4 keep_entries;
+    std::fill_n(keep_entries.view().data_handle(), keep_entries.size(), 1.);
     Position replacement;
     for (std::size_t axis = 0; axis < 3; ++axis) {
       if (position[axis].get_node() != authored_.origin[axis].get_node()) {
-        keep[axis, 3] = 0;
+        keep_entries[axis, 3] = 0;
         replacement[axis] = position[axis];
       }
     }
     const auto matrix = detail::transform_matrix(authored_.transform);
+    // The last matrix column stores the origin as (w*x, w*y, w*z, w).
     const auto w = math::matmul(w_axis, math::matmul(matrix, w_axis));
     const auto xyz = static_cast<math::Expr<math::Vec3>>(replacement);
-    const auto column =
+    const auto translation_column =
         math::contract<std::index_sequence<>, std::index_sequence<>>(
             math::matmul(append_zero_w, xyz) * w, w_axis);
-    resolved_ = {math::cast<Transform>(matrix * keep + column), position};
+    resolved_ = {math::cast<Transform>(matrix * keep_entries + translation_column), position};
     return resolved_.transform;
   }
 
 public:
   Position position = authored_.origin;
 
-  // An explicit owner also lets this provider live in an object's member.
+  // Pass the owning object when Transformable is one of its members.
   TransformFrames frames(const SObj &owner) const {
     return transform_frames(owner, resolve_local());
   }

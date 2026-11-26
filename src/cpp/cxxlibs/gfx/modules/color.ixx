@@ -55,13 +55,12 @@ inline constexpr ColorEncoding DisplayP3{
 inline constexpr ColorEncoding LinearRec2020Nits{
     RgbSpace::Rec2020, TransferFunction::Linear, ColorReference::Display,
     LuminanceUnit::Nits};
-// These are PQ code values, not an ACES output transform.
+// Stores display luminance as PQ code values.
 inline constexpr ColorEncoding Rec2100PQ{
     RgbSpace::Rec2020, TransferFunction::PQ, ColorReference::Display,
     LuminanceUnit::Nits};
 } // namespace encodings
 
-// Shared by typed color conversions and display views used for output.
 inline constexpr char ocio_config_name[] =
     "cg-config-v4.0.0_aces-v2.0_ocio-v2.5";
 
@@ -72,7 +71,7 @@ namespace gfx::detail {
 namespace OCIO = OCIO_NAMESPACE;
 
 const OCIO::ConstConfigRcPtr &color_config() {
-  // Keep space definitions independent of $OCIO and OCIO's default config.
+  // Use the same color space definitions regardless of the user's OCIO environment.
   static const auto config =
       OCIO::Config::CreateFromBuiltinConfig(ocio_config_name);
   return config;
@@ -99,7 +98,7 @@ math::Vec3 apply_rgb(const OCIO::CPUProcessor &processor, math::Vec3 rgb) {
   return math::Vec3{{pixel[0], pixel[1], pixel[2]}};
 }
 
-// Forward decodes stored RGB to linear; inverse encodes it again.
+// The forward direction decodes RGB to linear light.
 OCIO::TransformRcPtr transfer_transform(TransferFunction transfer,
                                         OCIO::TransformDirection direction) {
   if (transfer == TransferFunction::SRGB) {
@@ -112,7 +111,7 @@ OCIO::TransformRcPtr transfer_transform(TransferFunction transfer,
   }
   if (transfer == TransferFunction::PQ) {
     auto curve = OCIO::BuiltinTransform::Create();
-    // OCIO's PQ curve produces nits/100; our linear absolute colors use nits.
+    // OCIO decodes 100 nits to 1. Scale its result back to nits.
     auto nits = OCIO::MatrixTransform::Create();
     const double scale[16]{100, 0, 0,   0, 0, 100, 0, 0,
                            0,   0, 100, 0, 0, 0,   0, 1};
@@ -173,7 +172,7 @@ math::Vec3 convert_rgb(math::Vec3 rgb, double alpha) {
   if constexpr (From.space == To.space && From.transfer == To.transfer) {
     if constexpr (from_alpha == to_alpha)
       return rgb;
-    // Encoded association is just multiplication; no transfer-curve round trip.
+    // When alpha is applied in the stored color space, multiplication or division is enough.
     if constexpr (From.transfer == TransferFunction::Linear ||
                   (from_alpha != AlphaMode::PremultipliedLinear &&
                    to_alpha != AlphaMode::PremultipliedLinear)) {
@@ -184,7 +183,8 @@ math::Vec3 convert_rgb(math::Vec3 rgb, double alpha) {
     }
   }
 
-  constexpr bool keep_associated =
+  // Keep linear RGB premultiplied through the conversion to preserve emission at zero alpha.
+  constexpr bool keep_premultiplied =
       from_alpha == AlphaMode::PremultipliedLinear &&
       to_alpha == AlphaMode::PremultipliedLinear;
   if constexpr (from_alpha == AlphaMode::PremultipliedEncoded)
@@ -196,15 +196,14 @@ math::Vec3 convert_rgb(math::Vec3 rgb, double alpha) {
 
   rgb = apply_transfer<From.transfer, OCIO::TRANSFORM_DIR_FORWARD>(rgb);
   if constexpr (from_alpha == AlphaMode::PremultipliedLinear &&
-                !keep_associated)
+                !keep_premultiplied)
     rgb = alpha == 0 ? math::Vec3{} : rgb / alpha;
   rgb = convert_primaries<From.space, To.space>(rgb);
-  // Linear associated RGB can carry emission even when alpha is zero.
-  if constexpr (to_alpha == AlphaMode::PremultipliedLinear && !keep_associated)
+  if constexpr (to_alpha == AlphaMode::PremultipliedLinear && !keep_premultiplied)
     rgb = rgb * alpha;
 
   if constexpr (To.transfer == TransferFunction::PQ) {
-    // Absorb float32 conversion error at the endpoints, not gamut violations.
+    // Allow for OCIO's float rounding near black and the 10,000-nit PQ limit.
     const auto magnitude =
         std::max({std::abs(rgb[0]), std::abs(rgb[1]), std::abs(rgb[2])});
     const auto roundoff =

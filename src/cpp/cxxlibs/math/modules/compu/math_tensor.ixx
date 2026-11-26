@@ -114,8 +114,6 @@ struct tensor_layout {
       return sorted_axes;
     }
 
-    // Shortest strides must fill a contiguous prefix before longer strides
-    // extend it. Repeated offsets are allowed; gaps reject the mapping.
     std::size_t checked_physical_span() const {
       if (logical_size_ == 0)
         return 0;
@@ -123,6 +121,7 @@ struct tensor_layout {
       for (auto axis : axes_by_physical_stride()) {
         if (logical_shape_.extent(axis) <= 1)
           continue;
+        // A stride beyond the offsets covered so far leaves a hole in the buffer.
         if (physical_strides_[axis] > physical_span)
           throw std::invalid_argument(
               "Tensor layout must cover its physical span without gaps");
@@ -375,7 +374,7 @@ public:
   // expand their repeated logical entries.
   MutableTensor<T, Extents...> to_mutable() const;
 
-  // Apply edits to a private copy and return its frozen snapshot.
+  // Edit a private copy and return it as an immutable Tensor.
   template <typename F> Tensor updated(F &&update) const;
 };
 

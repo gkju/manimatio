@@ -26,8 +26,7 @@ import :util;
 export namespace smodel {
 enum class CoreCapability : std::size_t { Transform, RenderDescription };
 
-// Specialize for a named capability's return type, independently of its
-// provider.
+// Specialize this to give a named capability its C++ return type.
 template <typename Capability> struct CapabilityTraits;
 
 struct CapabilityDescription {
@@ -94,8 +93,6 @@ public:
   const uuids::uuid &get_id() const { return id; }
   std::shared_ptr<const SObj> parent() const { return parent_; }
 
-  // Capabilities interpret the hierarchy; parenting itself only prevents
-  // cycles.
   template <typename Self>
   Self &set_parent(this Self &self, std::shared_ptr<const SObj> parent) {
     auto &object = static_cast<SObj &>(self);
@@ -186,8 +183,8 @@ public:
     return descriptions;
   }
 
-  // Runtime extension point; the smodel.* names belong to the fixed core slots.
-  // Providers may capture this: objects cannot move, and own their providers.
+  // The smodel.* prefix is reserved for core capabilities. Providers may capture
+  // this because the object owns its providers and has a stable address.
   void provide_capability(CapabilityDescription description,
                           std::function<std::any()> provider) {
     if (description.name.empty() || description.name.starts_with("smodel."))
@@ -219,9 +216,8 @@ public:
 
 inline SObj::~SObj() = default;
 
-// Concrete objects inherit this; scene consumers query them through SObj.
-// Derived supplies capability(std::type_identity<C>) for each C.
-// The mask and getter table come from the same list, with no virtual query.
+// Derived supplies capability(std::type_identity<C>) for each listed capability.
+// SObj uses that list for both has_capability and get_capability.
 template <typename Derived, typename... Capabilities>
 class CapSet : public SObj {
 public:

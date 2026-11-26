@@ -13,5 +13,4 @@ struct ExprFixture {
 };
 
 ExprFixture make_expr_fixture();
-std::shared_ptr<math::ComputationNode<int>> compose_expr(
-    std::shared_ptr<math::ComputationNode<int>> source);
+std::shared_ptr<math::ComputationNode<int>> compose_expr(std::shared_ptr<math::ComputationNode<int>> source);

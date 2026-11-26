@@ -30,8 +30,7 @@ math::Vec3 shade(const cpu::RenderScene &scene, const cpu::ShadingPoint &hit,
     const double cosine = math::matmul(hit.normal, to_light) / distance;
     if (cosine <= 0)
       continue;
-    // Only a hit strictly between the surface (t=0) and the light (t=1)
-    // casts a shadow.
+    // Exclude the surface (t = 0) and the light (t = 1) from the shadow test.
     constexpr cpu::Interval shadow_interval{
         std::numeric_limits<double>::denorm_min(), 1};
     const Ray shadow{hit.shadow_origin, light.position - hit.shadow_origin};
@@ -58,8 +57,7 @@ SampleColor radiance(const cpu::RenderScene &scene, const Ray &ray,
   cpu::collect_intersections(scene, ray, interval, settings, hits);
   for (const auto &intersection : hits) {
     const auto hit = cpu::shading_point(intersection, ray, settings);
-    // Texture RGB already includes coverage. The uncovered fraction sees the
-    // next surface along this same ray.
+    // The texture's RGB already includes its own alpha.
     color = color + shade(scene, hit, settings) * transmission;
     if (intersection.coverage() == 1)
       return {color[0], color[1], color[2], 1};
@@ -77,7 +75,7 @@ void render_frame(PreparedScene &prepared, const smodel::Camera3D &camera,
                   std::size_t samples_per_axis) {
   if (!(settings.hit_epsilon > 0 && std::isfinite(settings.hit_epsilon)) ||
       settings.max_steps == 0 ||
-      !(settings.estimate_step_scale > 0 && settings.estimate_step_scale <= 1))
+      !(settings.step_fraction > 0 && settings.step_fraction <= 1))
     throw std::invalid_argument("Invalid SDF march settings");
   if (samples_per_axis == 0)
     throw std::invalid_argument("A pixel needs at least one sample per axis");
@@ -94,8 +92,8 @@ void render_frame(PreparedScene &prepared, const smodel::Camera3D &camera,
     const double top = double(height) / 2 - double(row);
     for (std::size_t column = 0; column < width; ++column) {
       const double left = double(column) - double(width) / 2;
-      // Mirror adjacent pixels to break up repeating diagonal edges. The same
-      // pixel keeps its pattern throughout an animation.
+      // Mirror every other pixel to break up repeating diagonals. Each pixel
+      // keeps the same sample positions throughout the animation.
       const bool mirror = ((row ^ column) & 1) != 0;
       math::Vec<double, 4> sum;
       for (const auto &offset : samples) {

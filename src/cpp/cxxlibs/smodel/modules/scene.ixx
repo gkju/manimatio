@@ -41,7 +41,7 @@ public:
 
 struct RenderOptions {
   std::size_t width = 1920, height = 1080;
-  std::size_t samples_per_axis = 4;
+  std::size_t samples_per_axis = 4; // A 4×4 grid traces 16 camera rays per pixel.
   double fps = 24;
 };
 
