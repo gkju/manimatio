@@ -1,6 +1,7 @@
 #include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <limits>
 #include <mdspan>
 #include <stdexcept>
@@ -75,6 +76,14 @@ TEST_CASE("Matrix inverse retains small terms beside large entries",
   REQUIRE(inverted[0, 1] / -1e-200 == Catch::Approx(1));
   require_identity(math::matmul(matrix, inverted));
   require_identity(math::matmul(inverted, matrix));
+}
+
+TEST_CASE("Matrix inverse handles a rotation followed by nonuniform scaling", "[math][inverse]") {
+  const double c = std::cos(0.001), s = std::sin(0.001);
+  const math::Matrix<double, 2, 2> matrix{{c, -s, 1000 * s, 1000 * c}};
+  const auto inverse = math::inverse(matrix);
+  require_identity(math::matmul(matrix, inverse));
+  require_identity(math::matmul(inverse, matrix));
 }
 
 TEST_CASE("Large translations and shears have representable inverses",

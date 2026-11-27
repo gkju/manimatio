@@ -1,5 +1,6 @@
 module;
 
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <span>
@@ -12,7 +13,7 @@ import :tensor_traits;
 import :tensor_ops;
 
 namespace math::detail {
-// The CPU solver uses dense row-major buffers; readers may use any layout.
+// The solver takes contiguous rows. inverse() packs strided input before calling it.
 void inverse_lu(std::span<const float> matrix, std::span<float> inverse,
                 std::size_t size);
 void inverse_lu(std::span<const double> matrix, std::span<double> inverse,
@@ -20,8 +21,25 @@ void inverse_lu(std::span<const double> matrix, std::span<double> inverse,
 } // namespace math::detail
 
 export namespace math {
-// Invert a square float/double reader. Matrix results stay inline; other
-// readers produce an owning Tensor with the same shape metadata.
+// Accumulate a dot product while retaining small terms lost to cancellation.
+class CompensatedSum {
+  long double sum_, correction_ = 0;
+
+public:
+  explicit CompensatedSum(long double initial = 0) : sum_(initial) {}
+
+  void add_product(long double a, long double b) {
+    const long double term = a * b;
+    const long double next = sum_ + term;
+    correction_ += std::abs(sum_) >= std::abs(term) ? (sum_ - next) + term : (term - next) + sum_;
+    correction_ += std::fma(a, b, -term);
+    sum_ = next;
+  }
+  long double value() const { return sum_ + correction_; }
+};
+
+// Invert a square float or double matrix. A Matrix returns a Matrix.
+// Other tensor-like inputs return a Tensor with the same static extents.
 template <TensorLike A>
   requires(std::remove_cvref_t<A>::rank() == 2 &&
            detail::static_extents_agree(detail::shape_t<A>::static_extent(0),

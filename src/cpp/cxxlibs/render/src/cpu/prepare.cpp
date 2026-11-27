@@ -101,6 +101,7 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
         const double radius = disk->radius.evaluate();
         plane.disk_radius = radius;
         plane.bounds.size = math::Vec2{{2 * radius, 2 * radius}};
+        // A drawing faces forward in XZ. The plane intersector works in XY.
         placement = placement * smodel::front_frame().transform;
       } else {
         auto page =

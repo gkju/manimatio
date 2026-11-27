@@ -33,7 +33,6 @@ template <IsExpr T> struct extract_value_type<T> {
 
 template <typename T> using expr_value_t = typename extract_value_type<T>::type;
 
-// Expr and Param share their existing node. A plain value becomes a constant.
 template <typename T> auto get_node_from(const T &value) {
   if constexpr (IsExpr<T>) {
     return value.get_node();

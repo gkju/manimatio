@@ -49,6 +49,7 @@ struct RenderScene {
 };
 
 struct Interval {
+  // Ray hits include min and exclude max.
   double min, max;
 };
 struct CameraRays {

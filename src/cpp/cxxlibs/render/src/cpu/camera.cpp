@@ -20,7 +20,7 @@ std::vector<math::Vec2> pixel_samples(std::size_t samples_per_axis) {
     throw std::length_error("Too many camera samples per pixel");
   samples.reserve(samples_per_axis * samples_per_axis);
 
-  // Spread the offsets in neighboring cells apart to break up diagonal lines of samples.
+  // Bit-reversed order spreads the offsets in neighboring cells apart, breaking up diagonal lines of samples.
   std::vector<std::size_t> offset_order{0};
   offset_order.reserve(samples_per_axis);
   for (auto stride = std::bit_floor(samples_per_axis - 1); stride; stride /= 2) {

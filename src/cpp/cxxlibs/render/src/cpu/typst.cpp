@@ -32,8 +32,8 @@ gfx::Image<RenderTarget::encoding> scene_image(const gfx::TypstRaster &raster) {
 
 math::Expr<PreparedScene::RasterPage> prepare_typst(const smodel::TypstDesc &document) {
   return math::apply(
-      [target = document.frame, layout = document.layout](
-          const gfx::TypstSource &source) -> PreparedScene::RasterPage {
+      [target = document.target_bounds,
+       layout = document.layout](const gfx::TypstSource &source) -> PreparedScene::RasterPage {
         const auto page = source.layout_content();
         if (!page)
           throw std::runtime_error("Typst layout failed: " +

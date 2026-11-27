@@ -62,7 +62,7 @@ struct DiskDesc {
 
 struct TypstDesc {
   math::Expr<gfx::TypstSource> source;
-  Rect frame;
+  Rect target_bounds;
   Layout layout;
 };
 

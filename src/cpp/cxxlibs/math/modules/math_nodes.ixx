@@ -173,11 +173,15 @@ public:
   }
   R compute() const override {
     // Reject unsupported signatures before running any input callbacks.
-    if constexpr (Implementation::supported)
+    if constexpr (!Implementation::supported)
+      throw UnsupportedIntrinsic(Op);
+    else if constexpr (requires {
+                         { implementation.evaluate_inputs(inputs) } -> std::same_as<R>;
+                       })
+      return implementation.evaluate_inputs(inputs);
+    else
       return inputs.evaluate(
           [this](const Args &...values) { return invoke(values...); });
-    else
-      throw UnsupportedIntrinsic(Op);
   }
   std::vector<std::shared_ptr<const GraphNode>> get_children() const override {
     return inputs.children();

@@ -304,6 +304,8 @@ pub fn color_sources(
         .enumerate()
         .map(|(i, &coverage)| if coverage > 0.0 { i } else { usize::MAX })
         .collect();
+    // A rounded outline coordinate can land on a transparent pixel. Give it a
+    // covered neighbor to sample when the image has any color.
     for row in 0..height {
         fill_seed_line(&mut seeds, row * width, 1, width);
     }
@@ -330,7 +332,6 @@ pub fn color_sources(
     sources
 }
 
-// Fill gaps with the nearest source along this row or column.
 fn fill_seed_line(seeds: &mut [usize], offset: usize, stride: usize, length: usize) {
     let mut previous = None;
     for position in 0..length {

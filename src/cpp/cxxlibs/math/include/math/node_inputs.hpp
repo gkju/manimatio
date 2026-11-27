@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <math/graph_node.hpp>
 #include <memory>
@@ -58,6 +59,7 @@ public:
         },
         nodes);
   }
+  template <std::size_t I> auto evaluate() const { return std::get<I>(nodes)->evaluate(); }
   template <typename F> auto evaluate(F &&function) const {
     return std::apply(
         [&](const auto &...node) {

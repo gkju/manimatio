@@ -65,6 +65,18 @@ auto render_image(render::PreparedScene &prepared,
 }
 } // namespace
 
+TEST_CASE("Rendering uses the replacement for a nonfinite translation", "[render][position]") {
+  smodel::Scene scene;
+  auto circle = scene.AddCircle();
+  math::Param<double> t{0};
+  circle->translate(0, 0, 1.0 / t);
+  circle->position[2] = 0.;
+  auto prepared = render::prepare(scene);
+  render::RenderTarget pixel{1, 1};
+  render::render_frame(prepared, scene.resolved_camera(), pixel, {}, 1);
+  REQUIRE(pixel[0, 0][3] == 1);
+}
+
 TEST_CASE("Typst keeps its vector source and composites the animated page in "
           "scene space",
           "[render][typst][scene]") {
@@ -359,7 +371,7 @@ TEST_CASE("An anchored Typst page keeps its pixel spacing as its bounds change",
           .format(width, height));
   auto camera = scene.resolved_camera();
   camera.frame.rect.size = math::Vec2{{0.75, 0.5}};
-  label->frame = camera.frame.rect;
+  label->target_bounds = camera.frame.rect;
   label->layout.source = label->layout.target = smodel::anchors::TopLeft;
   auto prepared = render::prepare(scene);
   const auto first = render_image(prepared, camera, 108, 72);

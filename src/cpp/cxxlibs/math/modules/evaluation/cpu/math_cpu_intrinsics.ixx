@@ -3,6 +3,7 @@ module;
 #include <algorithm>
 #include <array>
 #include <concepts>
+#include <cstddef>
 #include <functional>
 #include <mdspan>
 #include <stdexcept>
@@ -75,6 +76,46 @@ template <> struct default_intrinsic<IntrinsicOpType::MatMul> {
   }
 };
 
+template <typename A, typename... I>
+concept TensorIndices = TensorLike<A> && sizeof...(I) == A::rank() && (std::same_as<I, std::size_t> && ...);
+
+template <TensorLike A, typename... I> void check_indices(const A &a, I... indices) {
+  std::size_t axis = 0;
+  if (((indices >= checked_extent(a.extent(axis++))) || ...))
+    throw std::out_of_range("Tensor index is out of range");
+}
+
+template <> struct default_intrinsic<IntrinsicOpType::ElementAt> {
+  template <typename A, typename... I>
+    requires TensorIndices<A, I...>
+  element_t<A> operator()(const A &a, I... indices) const {
+    check_indices(a, indices...);
+    return static_cast<element_t<A>>(a[indices...]);
+  }
+};
+
+template <> struct default_intrinsic<IntrinsicOpType::WithElement> {
+  template <typename A, typename T, typename... I>
+    requires TensorIndices<A, I...> && (is_inline<A> || is_tensor<A>) && std::same_as<T, element_t<A>>
+  A operator()(const A &a, const T &value, I... indices) const {
+    check_indices(a, indices...);
+    if constexpr (is_tensor<A>) {
+      return a.updated([&](auto &copy) { copy[indices...] = value; });
+    } else {
+      A copy = a;
+      copy[indices...] = value;
+      return copy;
+    }
+  }
+};
+
+template <> struct default_intrinsic<IntrinsicOpType::Select> {
+  template <std::same_as<bool> Condition, std::copy_constructible R>
+  R operator()(Condition condition, const R &yes, const R &no) const {
+    return condition ? yes : no;
+  }
+};
+
 template <IntrinsicOpType Op, typename... A>
 using intrinsic_result_t = std::remove_cvref_t<
     std::invoke_result_t<default_intrinsic<Op>, const A &...>>;
@@ -97,6 +138,16 @@ struct Intrinsic<Op, R(A...)> {
       return detail::default_intrinsic<Op>{}(a...);
     else
       throw UnsupportedIntrinsic(Op);
+  }
+};
+
+template <std::copy_constructible R>
+struct Intrinsic<IntrinsicOpType::Select, R(bool, R, R)> : detail::default_intrinsic<IntrinsicOpType::Select> {
+  static constexpr bool supported = true;
+
+  // Both branches are visible to graph walkers. Only the selected one runs.
+  R evaluate_inputs(const auto &inputs) const {
+    return inputs.template evaluate<0>() ? inputs.template evaluate<1>() : inputs.template evaluate<2>();
   }
 };
 

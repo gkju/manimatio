@@ -19,7 +19,7 @@ class TypstObj final : public CapSet<TypstObj, Transform, RenderDescription>,
                        public Transformable {
 public:
   math::Expr<gfx::TypstSource> source;
-  Rect frame;
+  Rect target_bounds;
   Layout layout;
   Material material{Emission{}};
 
@@ -31,7 +31,7 @@ public:
 
   using Transformable::capability;
   RenderDescription capability(std::type_identity<RenderDescription>) const {
-    return SurfaceDesc{TypstDesc{source, frame, layout}, {material}};
+    return SurfaceDesc{TypstDesc{source, target_bounds, layout}, {material}};
   }
 };
 } // namespace smodel

@@ -43,7 +43,8 @@ struct Framebuffer {
     PixelReference(Channel *first_channel, std::size_t channel_stride)
         : first_channel(first_channel), channel_stride(channel_stride) {}
     PixelReference(const PixelReference &) = default;
-    // A temporary PixelReference still points at the original pixel. Use the pixel swap below.
+    // std::swap's temporary would still refer to the first pixel. Its first write
+    // would overwrite that saved value and leave both pixels with the same color.
     PixelReference(PixelReference &&) = delete;
 
     Channel &operator[](std::size_t channel) const {
@@ -57,7 +58,6 @@ struct Framebuffer {
         (*this)[channel] = color[channel];
       return *this;
     }
-    // Assigning one pixel to another copies all four channel values.
     PixelReference &operator=(const PixelReference &other) {
       return *this = static_cast<color_type>(other);
     }
@@ -86,10 +86,9 @@ struct Framebuffer {
     return {&view[row, column, 0], view.stride(2)};
   }
 
-  // Transfer the pixel buffer to the image and leave the framebuffer empty.
   Image<Encoding, Channel> freeze() && {
     Image<Encoding, Channel> image{std::move(pixels).freeze()};
-    pixels = decltype(pixels){};
+    pixels = decltype(pixels){}; // Reset the extents along with the moved buffer.
     return image;
   }
 };

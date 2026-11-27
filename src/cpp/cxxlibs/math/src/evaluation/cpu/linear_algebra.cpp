@@ -16,8 +16,7 @@ import :linear_algebra;
 namespace math::detail {
 namespace {
 template <typename T>
-void check_inverse(std::span<const T> matrix, std::span<const T> inverse,
-                   std::size_t size) {
+bool inverse_matches_identity(std::span<const T> matrix, std::span<const T> inverse, std::size_t size) {
   const auto tolerance = 8.L * size * std::numeric_limits<T>::epsilon();
   const auto check_identity = [&](auto left, auto right) {
     for (std::size_t row = 0; row < size; ++row) {
@@ -44,13 +43,13 @@ void check_inverse(std::span<const T> matrix, std::span<const T> inverse,
         if (!std::isfinite(matmul_sum) || !std::isfinite(reference_sum) ||
             !std::isfinite(roundoff_bound) || (row == column && roundoff_bound >= 1) ||
             error > std::max(tolerance, roundoff_bound))
-          throw std::domain_error("Matrix inverse is numerically unreliable");
+          return false;
       }
     }
+    return true;
   };
   // Rounding an inverse entry to zero can spoil only one multiplication order.
-  check_identity(matrix, inverse);
-  check_identity(inverse, matrix);
+  return check_identity(matrix, inverse) && check_identity(inverse, matrix);
 }
 
 template <typename T>
@@ -95,12 +94,9 @@ void solve_identity(std::span<const T> matrix, std::span<T> inverse,
     }
   }
 
-  // Solve for one column of the identity at a time. row_order applies the
-  // pivot swaps to that column.
-  std::vector<long double> solution(size);
-  for (std::size_t column = 0; column < size; ++column) {
+  // The right-hand side arrives in pivot order. Solve L and U in place.
+  auto substitute = [&](std::span<long double> solution) {
     for (std::size_t row = 0; row < size; ++row) {
-      solution[row] = row_order[row] == column ? 1 : 0;
       for (std::size_t k = 0; k < row; ++k)
         solution[row] =
             std::fma(-factors[row * size + k], solution[k], solution[row]);
@@ -110,13 +106,43 @@ void solve_identity(std::span<const T> matrix, std::span<T> inverse,
         solution[row] =
             std::fma(-factors[row * size + k], solution[k], solution[row]);
       solution[row] /= factors[row * size + row];
-      if (!std::isfinite(solution[row]) ||
-          std::abs(solution[row]) > std::numeric_limits<T>::max())
-        throw std::domain_error("Matrix inverse is not finite");
-      inverse[row * size + column] = static_cast<T>(solution[row]);
+    }
+  };
+  auto narrow = [](long double value) {
+    if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<T>::max())
+      throw std::domain_error("Matrix inverse is not finite");
+    return static_cast<T>(value);
+  };
+
+  std::vector<long double> solution(size);
+  for (std::size_t column = 0; column < size; ++column) {
+    for (std::size_t row = 0; row < size; ++row)
+      solution[row] = row_order[row] == column ? 1 : 0;
+    substitute(solution);
+    for (std::size_t row = 0; row < size; ++row)
+      inverse[row * size + column] = narrow(solution[row]);
+  }
+  if (inverse_matches_identity<T>(matrix, inverse, size))
+    return;
+
+  // Refine each column x by solving A * correction = e_column - A * x.
+  // Compensated products retain the residual even when long double is binary64.
+  for (std::size_t column = 0; column < size; ++column) {
+    for (std::size_t row = 0; row < size; ++row) {
+      const auto original_row = row_order[row];
+      CompensatedSum residual(original_row == column ? 1 : 0);
+      for (std::size_t k = 0; k < size; ++k)
+        residual.add_product(-matrix[original_row * size + k], inverse[k * size + column]);
+      solution[row] = residual.value();
+    }
+    substitute(solution);
+    for (std::size_t row = 0; row < size; ++row) {
+      auto &entry = inverse[row * size + column];
+      entry = narrow(entry + solution[row]);
     }
   }
-  check_inverse<T>(matrix, inverse, size);
+  if (!inverse_matches_identity<T>(matrix, inverse, size))
+    throw std::domain_error("Matrix inverse is numerically unreliable");
 }
 } // namespace
 

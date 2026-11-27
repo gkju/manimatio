@@ -280,6 +280,8 @@ The API lives in `compu/math_linear_algebra.ixx`. Its CPU implementation in
 the identity, with no external linear algebra dependency. Intermediate values
 use `long double` for extra precision and exponent range where available.
 Factoring the original rows preserves small terms that row scaling could erase.
+If the candidate inverse fails the identity check, the solver makes one
+correction using the same LU factors and a compensated dot product for the residual.
 Both `matmul(matrix, inverted)` and `matmul(inverted, matrix)` are checked
 against the identity at the precision of the element type.
 
@@ -463,6 +465,11 @@ be const and return a value convertible to `IntrinsicAttributes`.
 supplied operands without traversing dependencies or reading/writing the graph
 cache. Normal `evaluate()` fetches dependencies and caches the same computation.
 This separates the CPU implementation from future execution scheduling.
+
+`ElementAt(tensor, indices...)` reads one element. `WithElement(tensor, value,
+indices...)` returns a copy with that element replaced. Each index is a
+`std::size_t` operand. `Select(condition, yes, no)` exposes all three graph
+edges and evaluates only the branch chosen by the boolean condition.
 
 Matmul and contraction each stay one semantic intrinsic with operand edges and
 inspectable attributes. Their loops run inside the CPU kernel at evaluation;

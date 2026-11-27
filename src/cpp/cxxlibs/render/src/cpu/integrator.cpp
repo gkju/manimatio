@@ -34,6 +34,7 @@ math::Vec3 shade(const cpu::RenderScene &scene, const cpu::ShadingPoint &hit,
     constexpr cpu::Interval shadow_interval{
         std::numeric_limits<double>::denorm_min(), 1};
     const Ray shadow{hit.shadow_origin, light.position - hit.shadow_origin};
+    // The offset can carry the origin past a very close light. Then there's no shadow segment left to test.
     const double visible =
         math::matmul(shadow.direction, to_light) > 0
             ? cpu::visibility(scene, shadow, shadow_interval, settings)

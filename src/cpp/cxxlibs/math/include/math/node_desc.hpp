@@ -167,7 +167,10 @@ enum class IntrinsicOpType : std::uint32_t {
   Cast,
   BroadcastTo,
   TensorConstruct,
-  Hypot
+  Hypot,
+  ElementAt,
+  WithElement,
+  Select
 };
 
 constexpr std::string_view intrinsic_name(IntrinsicOpType op) {
@@ -202,6 +205,12 @@ constexpr std::string_view intrinsic_name(IntrinsicOpType op) {
     return "Sqrt";
   case IntrinsicOpType::Hypot:
     return "Hypot";
+  case IntrinsicOpType::ElementAt:
+    return "ElementAt";
+  case IntrinsicOpType::WithElement:
+    return "WithElement";
+  case IntrinsicOpType::Select:
+    return "Select";
   case IntrinsicOpType::Abs:
     return "Abs";
   case IntrinsicOpType::Pow:

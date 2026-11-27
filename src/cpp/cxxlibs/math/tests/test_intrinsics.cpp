@@ -4,6 +4,7 @@
 #include <catch2/matchers/catch_matchers.hpp>
 #include <cmath>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <mdspan>
@@ -149,6 +150,40 @@ auto walk(const std::shared_ptr<const math::GraphNode> &root) {
   return nodes;
 }
 } // namespace
+
+TEST_CASE("Element intrinsics read and replace individual tensor values", "[math][intrinsics][tensor]") {
+  using enum math::IntrinsicOpType;
+  const auto input = math::tensor<int>({1, 2}).broadcast_to<2, 2>();
+  math::Param<std::size_t> row{1};
+  const auto edited = math::make_intrinsic<WithElement>(input, 9, row, 0uz);
+  const auto value = math::make_intrinsic<ElementAt>(edited, 1uz, 0uz);
+  REQUIRE(value.evaluate() == 9);
+  REQUIRE(input[1, 0] == 1);
+  REQUIRE(edited.evaluate()[0, 0] == 1);
+  row = 0;
+  REQUIRE(value.evaluate() == 1);
+  row = 2;
+  REQUIRE_THROWS_AS(edited.evaluate(), std::out_of_range);
+  REQUIRE_THROWS_AS(math::make_intrinsic<ElementAt>(input, 0uz, 2uz).evaluate(), std::out_of_range);
+}
+
+TEST_CASE("Select exposes both branches and only evaluates the chosen one", "[math][intrinsics]") {
+  math::Param<bool> condition{false};
+  int calls = 0;
+  auto branch = math::apply(
+      [&](int x) {
+        ++calls;
+        return x;
+      },
+      math::Expr<int>{3});
+  auto choice = math::make_intrinsic<math::IntrinsicOpType::Select>(condition, branch, 4);
+  REQUIRE(choice.get_node()->get_children()[1] == branch.get_node());
+  REQUIRE(choice.evaluate() == 4);
+  REQUIRE(calls == 0);
+  condition = true;
+  REQUIRE(choice.evaluate() == 3);
+  REQUIRE(calls == 1);
+}
 
 TEST_CASE("Descriptors retain numeric widths and exact host representations",
           "[math][intrinsics][descriptor]") {

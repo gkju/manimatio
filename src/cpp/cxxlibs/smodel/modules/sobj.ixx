@@ -68,7 +68,8 @@ class SObj {
     std::type_index value_type;
     std::function<std::any()> get;
   };
-  std::unordered_map<std::string, std::shared_ptr<Extension>> extensions_;
+  using ExtensionMap = std::unordered_map<std::string, std::shared_ptr<Extension>>;
+  std::unique_ptr<ExtensionMap> extensions_;
 
   template <typename, typename...> friend class CapSet;
 
@@ -80,6 +81,15 @@ class SObj {
       if (entry.get && entry.description.name == name)
         return &entry;
     return nullptr;
+  }
+
+  std::shared_ptr<Extension> find_extension(std::string_view name) const {
+    if (extensions_) {
+      const auto it = extensions_->find(std::string(name));
+      if (it != extensions_->end())
+        return it->second;
+    }
+    return {};
   }
 
 public:
@@ -119,18 +129,15 @@ public:
         .get(*this);
   }
 
-  bool has_capability(std::string_view name) const {
-    return find_core(name) || extensions_.contains(std::string(name));
-  }
+  bool has_capability(std::string_view name) const { return find_core(name) || find_extension(name); }
 
   std::optional<std::any> get_capability(std::string_view name) const {
     if (const auto *entry = find_core(name))
       return entry->get(*this);
-    const auto extension = extensions_.find(std::string(name));
-    if (extension == extensions_.end())
-      return std::nullopt;
     // A callback may replace its registration while it is running.
-    const auto provider = extension->second;
+    const auto provider = find_extension(name);
+    if (!provider)
+      return std::nullopt;
     auto value = provider->get();
     if (std::type_index(value.type()) != provider->value_type)
       throw std::logic_error("Capability provider returned the wrong type: " +
@@ -149,9 +156,8 @@ public:
     } else {
       if (const auto *entry = find_core(Traits::name))
         return entry->description.value_type == value_type;
-      const auto extension = extensions_.find(std::string(Traits::name));
-      return extension != extensions_.end() &&
-             extension->second->value_type == value_type;
+      const auto extension = find_extension(Traits::name);
+      return extension && extension->value_type == value_type;
     }
   }
 
@@ -178,8 +184,9 @@ public:
     for (const auto &entry : core_capabilities_->entries)
       if (entry.get)
         descriptions.push_back(entry.description);
-    for (const auto &[name, extension] : extensions_)
-      descriptions.push_back({name, extension->value_type});
+    if (extensions_)
+      for (const auto &[name, extension] : *extensions_)
+        descriptions.push_back({name, extension->value_type});
     return descriptions;
   }
 
@@ -191,14 +198,13 @@ public:
       throw std::invalid_argument("Extension capability needs a non-core name");
     if (!provider || description.value_type == typeid(void))
       throw std::invalid_argument("Capability needs a value type and provider");
-    if (const auto existing = extensions_.find(description.name);
-        existing != extensions_.end() &&
-        existing->second->value_type != description.value_type)
+    if (!extensions_)
+      extensions_ = std::make_unique<ExtensionMap>();
+    if (const auto existing = extensions_->find(description.name);
+        existing != extensions_->end() && existing->second->value_type != description.value_type)
       throw std::invalid_argument("Cannot change a capability's value type");
-    extensions_.insert_or_assign(
-        std::move(description.name),
-        std::make_shared<Extension>(description.value_type,
-                                    std::move(provider)));
+    extensions_->insert_or_assign(std::move(description.name),
+                                  std::make_shared<Extension>(description.value_type, std::move(provider)));
   }
 
   template <typename F>

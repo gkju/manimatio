@@ -129,8 +129,11 @@ custom objects in place. The built-in factories include `AddCircle`,
 `AddSphere`, `AddPointLight` and `AddTypst`.
 
 Position components are `Expr<double>` handles in parent axes. Set one component
-or assign a whole `Vec3` or `Expr<Vec3>` to `position`. Rotation, scale and
-shear are retained. `translate` adds a displacement.
+or assign a whole `Vec3` or `Expr<Vec3>` to `position`. A coordinate edit
+replaces the previous formula for that axis, including displacements added by
+`translate`. Rotation, scale and shear are retained. A supplied `Expr<Vec3>`
+or `Expr<Transform>` still runs when another component needs its value. Under
+perspective a translation can also affect the first three matrix columns.
 
 Assigning a formula to a property connects it to that formula and its inputs.
 The local variable can then be reused for a different formula.
@@ -545,7 +548,7 @@ separate from distances and computes coverage only when producing each frame.
 
 A `TypstObj` keeps an `Expr<gfx::TypstSource>`. `AddTypst` accepts a string,
 an `Expr<std::string>`, a typed source or its Expr/Param. Its `TypstDesc` also
-carries the target bounds and layout. Exporters can evaluate the source and
+carries the layout rectangle (`target_bounds`) and layout options. Exporters can evaluate the source and
 call `layout_content()` to obtain the first page as SVG. Scene labels fit their
 content by default. Explicit page settings in the source take precedence.
 

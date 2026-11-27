@@ -10,6 +10,7 @@ __global__ void dot_kernel(const float *left, const float *right, size_t count,
   __shared__ float partial_sums[dot_block_size];
   const auto thread_index = threadIdx.x;
   float sum = 0;
+  // Threads with no input contribute zero and still reach every block barrier.
   for (size_t i = thread_index; i < count; i += blockDim.x)
     sum += left[i] * right[i];
   partial_sums[thread_index] = sum;

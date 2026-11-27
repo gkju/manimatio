@@ -69,7 +69,7 @@ inline constexpr math::Matrix<double, 4, 3> append_zero_w{{
 // Selects (x, y, z) before the perspective divide.
 inline constexpr auto select_xyz = append_zero_w.transpose();
 
-// A dot product with this axis reads w. An outer product with it writes the last matrix column.
+// Adding this axis to (x, y, z, 0) gives a homogeneous position.
 inline constexpr math::Vec<double, 4> w_axis{{0, 0, 0, 1}};
 } // namespace smodel::detail::homogeneous
 
@@ -236,19 +236,10 @@ private:
   // Keep a small translation term when two much larger terms cancel in -L^-1*t.
   static double inverse_translation_component(const math::Matrix<double, 3, 3> &inverse_linear, std::size_t row,
                                               const math::Vec3 &translation) {
-    long double sum = 0, correction = 0;
-    for (std::size_t axis = 0; axis < 3; ++axis) {
-      const long double coefficient = -inverse_linear[row, axis];
-      const long double offset = translation[axis];
-      const long double term = coefficient * offset;
-      const long double next = sum + term;
-      // Recover what rounded away in the addition and multiplication.
-      correction += std::abs(sum) >= std::abs(term) ? (sum - next) + term
-                                                    : (term - next) + sum;
-      correction += std::fma(coefficient, offset, -term);
-      sum = next;
-    }
-    const long double value = sum + correction;
+    math::CompensatedSum sum;
+    for (std::size_t axis = 0; axis < 3; ++axis)
+      sum.add_product(-inverse_linear[row, axis], translation[axis]);
+    const long double value = sum.value();
     if (!std::isfinite(value) ||
         std::abs(value) > std::numeric_limits<double>::max())
       throw std::domain_error("Transform inverse is not finite");
@@ -302,13 +293,9 @@ private:
 template <math::IsExpr V>
   requires std::same_as<math::expr_value_t<V>, math::Vec3>
 auto Transform::translation(const V &offset) {
-  const auto offset_xyzw =
-      math::matmul(detail::homogeneous::append_zero_w, offset);
-  const auto translated_column =
-      math::contract<std::index_sequence<>, std::index_sequence<>>(
-          offset_xyzw, detail::homogeneous::w_axis);
-  return math::make_intrinsic<math::IntrinsicOpType::Cast, Transform>(
-      detail::homogeneous::identity + translated_column);
+  using enum math::IntrinsicOpType;
+  return translation(math::make_intrinsic<ElementAt>(offset, 0uz), math::make_intrinsic<ElementAt>(offset, 1uz),
+                     math::make_intrinsic<ElementAt>(offset, 2uz));
 }
 
 } // namespace smodel
