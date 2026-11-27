@@ -1,7 +1,10 @@
 module;
+#include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -28,20 +31,21 @@ PreparedScene prepare(const smodel::Scene &scene) {
     if (auto *surface = std::get_if<smodel::SurfaceDesc>(&*description)) {
       if (surface->materials.empty())
         throw std::invalid_argument("A surface needs a material in slot zero");
+      std::optional<math::Expr<double>> sphere_radius;
       auto geometry = std::visit(
-          [](auto &shape) -> PreparedScene::Geometry {
+          [&](auto &shape) -> PreparedScene::Geometry {
             using Shape = std::decay_t<decltype(shape)>;
-            if constexpr (std::is_same_v<Shape, smodel::SphereDesc>)
+            if constexpr (std::is_same_v<Shape, smodel::SphereDesc>) {
+              sphere_radius = shape.radius;
               return smodel::to_sdf(shape);
-            else if constexpr (std::is_same_v<Shape, smodel::TypstDesc>)
+            } else if constexpr (std::is_same_v<Shape, smodel::TypstDesc>)
               return cpu::prepare_typst(shape);
             else
               return std::move(shape);
           },
           surface->geometry);
-      prepared.surfaces.push_back({object->get_id(), std::move(placement),
-                                   std::move(geometry),
-                                   std::move(surface->materials)});
+      prepared.surfaces.push_back({object->get_id(), std::move(placement), std::move(geometry),
+                                   std::move(surface->materials), std::move(sphere_radius)});
     } else {
       prepared.lights.push_back(
           {object->get_id(), std::move(placement),
@@ -75,24 +79,90 @@ static math::Vec3 opaque_rgb(const smodel::SceneColor &color) {
   return rgb(color);
 }
 
-static bool collapses_to_point(const math::Matrix<double, 3, 3> &linear) {
-  for (std::size_t row = 0; row < 3; ++row)
-    for (std::size_t column = 0; column < 3; ++column)
-      if (linear[row, column] != 0)
-        return false;
-  return true;
+static bool has_collapsed_axis(const math::Matrix<double, 3, 3> &linear) {
+  // Remove the scale of each axis before testing whether the three span a volume.
+  math::Matrix<long double, 3, 3> axes;
+  for (std::size_t col = 0; col < 3; ++col) {
+    const long double scale =
+        std::max({std::abs(linear[0, col]), std::abs(linear[1, col]), std::abs(linear[2, col])});
+    if (scale == 0)
+      return true;
+    for (std::size_t row = 0; row < 3; ++row)
+      axes[row, col] = linear[row, col] / scale;
+  }
+  long double determinant = 0, magnitude = 0;
+  for (std::size_t i = 0; i < 3; ++i) {
+    const auto j = (i + 1) % 3, k = (i + 2) % 3;
+    const auto positive = axes[0, i] * axes[1, j] * axes[2, k];
+    const auto negative = axes[0, i] * axes[1, k] * axes[2, j];
+    determinant += positive - negative;
+    magnitude += std::abs(positive) + std::abs(negative);
+  }
+  return std::abs(determinant) <= 8 * std::numeric_limits<double>::epsilon() * magnitude;
+}
+
+static bool coplanar(const CompositingOffset &a, const CompositingOffset &b) {
+  constexpr double epsilon = std::numeric_limits<double>::epsilon();
+  const auto orientation = math::matmul(a.normal, b.normal) < 0 ? -1.0 : 1.0;
+  double separation = 0, projected_magnitude = 0, origin_roundoff = 0;
+  for (std::size_t axis = 0; axis < 3; ++axis) {
+    const double normal = a.normal[axis], other_normal = orientation * b.normal[axis];
+    if (std::abs(normal - other_normal) > 8 * epsilon * std::max(std::abs(normal), std::abs(other_normal)))
+      return false;
+    const double from = a.world_origin[axis], to = b.world_origin[axis];
+    const double origin_delta = to - from;
+    const double layout_delta = b.layout_offset[axis] - a.layout_offset[axis];
+    const double projection = normal * (origin_delta + layout_delta);
+    separation += projection;
+    projected_magnitude += std::abs(projection);
+    // Two in-plane positions can round independently when placed far from zero.
+    const double uncertainty = epsilon * std::max(std::abs(from), std::abs(to));
+    origin_roundoff += std::abs(normal) * std::min(std::abs(origin_delta), uncertainty);
+  }
+  const double gap = std::abs(separation);
+  // A separation directly along the normal is real, even one ULP from the next plane.
+  return gap == 0 || (gap < projected_magnitude && gap <= origin_roundoff + 8 * epsilon * projected_magnitude);
+}
+
+static CompositingOffset compositing_offset_for(const Surface &surface, std::vector<CompositingOffset> &planes) {
+  const auto &inverse = surface.local_from_world;
+  math::Vec3 normal{{inverse[2, 0], inverse[2, 1], inverse[2, 2]}};
+  normal = normal / std::max({std::abs(normal[0]), std::abs(normal[1]), std::abs(normal[2])});
+  CompositingOffset offset{normal / length(normal), surface.world_origin, surface.layout_offset};
+  for (const auto &other : planes)
+    if (coplanar(other, offset))
+      return other;
+  planes.push_back(offset);
+  return offset;
 }
 
 RenderScene evaluate_scene(PreparedScene &prepared) {
   RenderScene scene;
+  std::vector<CompositingOffset> compositing_planes;
   scene.surfaces.reserve(prepared.surfaces.size());
   for (auto &source : prepared.surfaces) {
-    auto placement = source.world_from_local.evaluate();
+    const auto placement = source.world_from_local.evaluate();
+    require_affine(placement);
     Surface surface{};
+    surface.world_origin = placement.translation_part();
+    surface.world_from_local = placement.linear_part();
+    if (source.sphere_radius) {
+      const auto radius = source.sphere_radius->evaluate();
+      if (!std::isfinite(radius))
+        throw std::invalid_argument("Sphere radius must be finite");
+      if (radius <= 0)
+        continue;
+    }
     if (auto *field = std::get_if<smodel::SdfRenderDesc>(&source.geometry)) {
       surface.geometry = std::ref(*field);
     } else {
       Plane plane;
+      auto place_plane = [&](const smodel::Transform &frame) {
+        const auto world = placement * frame;
+        require_affine(world);
+        surface.layout_offset = math::matmul(surface.world_from_local, frame.translation_part());
+        surface.world_from_local = world.linear_part();
+      };
       if (const auto *rectangle =
               std::get_if<smodel::RectangleDesc>(&source.geometry)) {
         plane.bounds = rectangle->rect;
@@ -102,7 +172,7 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
         plane.disk_radius = radius;
         plane.bounds.size = math::Vec2{{2 * radius, 2 * radius}};
         // A drawing faces forward in XZ. The plane intersector works in XY.
-        placement = placement * smodel::front_frame().transform;
+        place_plane(smodel::front_frame().transform);
       } else {
         auto page =
             std::get<math::Expr<PreparedScene::RasterPage>>(source.geometry)
@@ -111,7 +181,7 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
         if (page.image.width() == 0 || page.image.height() == 0 ||
             plane.bounds.size[0] == 0 || plane.bounds.size[1] == 0)
           continue;
-        placement = placement * page.frame.transform;
+        place_plane(page.frame.transform);
         plane.texture.emplace(std::move(page));
       }
       const auto &rect = plane.bounds;
@@ -124,12 +194,15 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
         continue;
       surface.geometry = std::move(plane);
     }
-    require_affine(placement);
-    surface.world_origin = placement.translation_part();
-    surface.world_from_local = placement.linear_part();
-    if (collapses_to_point(surface.world_from_local))
-      continue;
-    surface.local_from_world = math::inverse(surface.world_from_local);
+    try {
+      surface.local_from_world = math::inverse(surface.world_from_local);
+    } catch (const std::domain_error &) {
+      if (has_collapsed_axis(surface.world_from_local))
+        continue;
+      throw;
+    }
+    if (auto *plane = std::get_if<Plane>(&surface.geometry))
+      plane->compositing_offset = compositing_offset_for(surface, compositing_planes);
     surface.materials.reserve(source.materials.size());
     for (const auto &slot : source.materials) {
       if (const auto *diffuse = std::get_if<smodel::Diffuse>(&slot))

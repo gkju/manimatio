@@ -109,18 +109,19 @@ public:
 };
 
 class TypstSource {
-  std::string code_;
+  Result<std::string> code_;
   float raster_dpi_ = 96.0f;
   std::map<std::string, TypstValue> inputs_;
 
   Result<TypstLayout> layout_code(const std::string &code) const;
+  void format_code(std::format_args args);
 
 public:
   TypstSource() = default;
   explicit TypstSource(std::string code) : code_(std::move(code)) {}
 
-  const std::string &code() const & { return code_; }
-  std::string code() && { return std::move(code_); }
+  const std::string &code() const & { return code_.value(); }
+  std::string code() && { return std::move(code_).value(); }
   float raster_dpi() const { return raster_dpi_; }
   const auto &inputs() const & { return inputs_; }
   auto inputs() && { return std::move(inputs_); }
@@ -142,8 +143,7 @@ public:
     return math::apply(
         [source = *this](auto &&...values) {
           auto result = source;
-          result.code_ =
-              std::vformat(source.code_, std::make_format_args(values...));
+          result.format_code(std::make_format_args(values...));
           return result;
         },
         detail::capture_typst_operand(args)...);
@@ -170,7 +170,7 @@ public:
 
   // Compile the first page to SVG, retaining its physical size.
   [[nodiscard]] Result<TypstLayout> layout() const {
-    return layout_code(code_);
+    return code_.and_then([this](const auto &code) { return layout_code(code); });
   }
 
   [[nodiscard]] Result<TypstRaster> rgba() const {
@@ -183,13 +183,21 @@ public:
 
   // Fit the page to its contents by default. The document can override this page size.
   [[nodiscard]] Result<TypstLayout> layout_content() const {
-    return layout_code("#set page(width: auto, height: auto, margin: 0pt)\n" +
-                       code_);
+    return code_.and_then([this](const auto &code) {
+      return layout_code("#set page(width: auto, height: auto, margin: 0pt)\n" + code);
+    });
   }
 };
 
 [[nodiscard]] inline TypstSource typst(std::string code) {
   return TypstSource(std::move(code));
+}
+
+template <typename... Args>
+  requires(sizeof...(Args) > 0)
+[[nodiscard]] math::Expr<TypstSource> typst(float dpi, std::format_string<math::expr_value_t<Args>...> pattern,
+                                            const Args &...args) {
+  return typst(std::string(pattern.get())).dpi(dpi).format(args...);
 }
 
 template <typename... Args>

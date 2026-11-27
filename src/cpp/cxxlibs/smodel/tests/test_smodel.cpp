@@ -88,15 +88,18 @@ TEST_CASE("Scene object identity and primitives", "[smodel][objects]") {
 }
 
 TEST_CASE("Render descriptor expression", "[smodel][render]") {
+  STATIC_REQUIRE_FALSE(std::is_constructible_v<SdfRenderDesc, math::Expr<double>, SDFKind>);
   math::Param<double> distance{2.0};
-  render_desc_t desc{SdfRenderDesc{distance}};
-  const auto &sdf = std::get<SdfRenderDesc>(desc);
+  auto sdf = make_sdf([&](auto x, auto, auto) { return x + distance; });
   REQUIRE(sdf.kind == SDFKind::Estimate);
   REQUIRE(sdf.expr.evaluate() == 2.0);
-
+  sdf.x.set(3.0);
   distance = -1.0;
-  REQUIRE(sdf.expr.evaluate() == -1.0);
+  REQUIRE(sdf.expr.evaluate() == 2.0);
 
-  const SdfRenderDesc exact{distance, SDFKind::Exact};
+  math::Param<double> x, y, z;
+  const SdfRenderDesc exact{x + z, SDFKind::Exact, x, y, z};
   REQUIRE(exact.kind == SDFKind::Exact);
+  z.set(4.0);
+  REQUIRE(exact.expr.evaluate() == 4.0);
 }

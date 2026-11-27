@@ -20,11 +20,10 @@ int main(int argc, char **argv) try {
   circle->material = smodel::Diffuse{smodel::SceneColor{0.2f, 0.7f, 1.0f}};
 
   // Reserve space for the seconds so the equation and unit stay still.
-  auto caption =
-      scene.AddTypst(gfx::typst("#set text(fill: white)\n"
-                                "$t = #box(width: 1.4em)[${:.1f}$]$ s")
-                         .dpi(384)
-                         .format(animation.t));
+  auto caption = scene.AddTypst(gfx::typst(384,
+                                           "#set text(fill: white)\n"
+                                           "$t = #box(width: 1.4em)[${:.1f}$]$ s",
+                                           animation.t));
   caption->position[2] = -1.8;
   caption->layout.sizing = smodel::FitHeight{0.32};
 

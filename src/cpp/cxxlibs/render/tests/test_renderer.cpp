@@ -289,6 +289,26 @@ TEST_CASE("A ray at the center of a tiny sphere marches to its surface",
   REQUIRE(center_pixel(scene, camera)[2] == 3);
 }
 
+TEST_CASE("Empty fields and zero-radius spheres leave other surfaces visible", "[render][sdf]") {
+  smodel::Scene scene;
+  math::Param<double> radius{0};
+  scene.AddSphere(radius);
+  auto field = smodel::make_sdf([](auto, auto, auto) { return 0.; });
+  scene.add(surface(field, smodel::Emission{}));
+  auto prepared = render::prepare(scene);
+  const auto camera = scene.resolved_camera();
+  REQUIRE(center_pixel(prepared, camera)[3] == 0);
+  radius = -1e-8;
+  REQUIRE(center_pixel(prepared, camera)[3] == 0);
+  radius = 0.1;
+  REQUIRE(center_pixel(prepared, camera)[3] == 1);
+
+  scene.AddCircle()->translate(0, 1, 0);
+  radius = 0;
+  prepared = render::prepare(scene);
+  REQUIRE(center_pixel(prepared, camera)[0] > 0);
+}
+
 TEST_CASE("Escaping rays can march to an infinite far clip", "[render][sdf]") {
   smodel::render_desc_t geometry = smodel::SphereDesc{};
   SECTION("exact distance") {}
@@ -391,6 +411,25 @@ TEST_CASE("Coplanar depth tolerance preserves the camera clip interval",
   REQUIRE(center_pixel(prepared, camera)[1] == 1);
 }
 
+TEST_CASE("Distinct planes near a distant camera still sort by depth", "[render][layers]") {
+  const auto back = surface(smodel::RectangleDesc{}, smodel::Emission{SceneColor{1, 0, 0}});
+  const auto front = surface(smodel::RectangleDesc{}, smodel::Emission{SceneColor{0, 1, 0}});
+  back->translate(0, 0, 1e15);
+  front->translate(0, 0, std::nextafter(1e15, 2e15));
+  auto scene = render::prepare(smodel::Scene{{back, front}});
+  REQUIRE(center_pixel(scene, camera_above(0, 0, 1e15 + 1))[1] == 1);
+}
+
+TEST_CASE("Planes crossing at a shallow angle keep their own depths", "[render][layers]") {
+  const smodel::RectangleDesc wide{{{}, math::Vec2{{4e15, 2}}}};
+  const auto level = surface(wide, smodel::Emission{SceneColor{1, 0, 0}});
+  const auto tilted = surface(wide, smodel::Emission{SceneColor{0, 1, 0}});
+  tilted->rotate_y(1e-15);
+  auto scene = render::prepare(smodel::Scene{{level, tilted}});
+  REQUIRE(center_pixel(scene, camera_above(5e14))[0] == 1);
+  REQUIRE(center_pixel(scene, camera_above(-5e14))[1] == 1);
+}
+
 TEST_CASE("HDR samples narrow to the framebuffer after averaging",
           "[render][sampling]") {
   const float brightest = std::numeric_limits<float>::max();
@@ -479,7 +518,7 @@ TEST_CASE("Returning to an animation pose reproduces the same edge pixels",
 TEST_CASE("The CPU renderer reports invalid geometry and sampling settings",
           "[render][sdf]") {
   auto floor = surface(smodel::RectangleDesc{}, smodel::Diffuse{});
-  floor->scale(1, 0, 1);
+  floor->scale(1, std::numeric_limits<double>::denorm_min(), 1);
   auto scene = render::prepare(smodel::Scene{{floor}});
   REQUIRE_THROWS_AS(center_pixel(scene, camera_above()), std::domain_error);
   Transform projective;
@@ -505,8 +544,13 @@ TEST_CASE("The CPU renderer reports invalid geometry and sampling settings",
 TEST_CASE("A surface can grow from zero scale", "[render][scene][animator]") {
   math::Param scale{0.0};
   smodel::Scene scene;
-  auto disk = scene.AddCircle();
-  disk->scale(scale);
+  auto object = scene.AddSphere();
+  SECTION("uniform scale") { object->scale(scale); }
+  SECTION("one collapsed axis") { object->scale(1, scale, 1); }
+  SECTION("two collapsed axes") { object->scale(scale, 1, scale); }
+  SECTION("collapsed axis in a rotated basis") {
+    object->rotate_x(0.37).rotate_z(1.2).scale(1, scale, 1).rotate_y(0.41).rotate_z(0.78);
+  }
   auto prepared = render::prepare(scene);
   REQUIRE(center_pixel(prepared, scene.resolved_camera())[3] == 0);
   scale = 0.5;

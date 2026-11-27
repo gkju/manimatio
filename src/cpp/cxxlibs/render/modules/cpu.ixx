@@ -19,6 +19,21 @@ struct Material {
   Kind kind;
   math::Vec3 color;
 };
+// Coplanar drawings share one depth along each ray so their scene order breaks the tie.
+struct CompositingOffset {
+  math::Vec3 normal, world_origin, layout_offset;
+
+  std::optional<double> ray_depth(const Ray &ray) const {
+    const double denominator = math::matmul(normal, ray.direction);
+    if (denominator == 0)
+      return std::nullopt;
+    const auto to_plane = (world_origin - ray.origin) + layout_offset;
+    const double depth = math::matmul(normal, to_plane) / denominator;
+    if (!std::isfinite(depth))
+      return std::nullopt;
+    return depth;
+  }
+};
 struct Plane {
   struct Texture {
     gfx::Image<RenderTarget::encoding> image;
@@ -30,12 +45,15 @@ struct Plane {
   smodel::Rect bounds;
   std::optional<double> disk_radius;
   std::optional<Texture> texture;
+  CompositingOffset compositing_offset;
 };
 struct Surface {
   // PreparedScene owns the SDF and its coordinate Params.
   using Field = std::reference_wrapper<smodel::SdfRenderDesc>;
   std::variant<Plane, Field> geometry;
   math::Vec3 world_origin;
+  // Keep the layout offset separate so a distant object's position cannot round it away.
+  math::Vec3 layout_offset;
   math::Matrix<double, 3, 3> world_from_local, local_from_world;
   std::vector<Material> materials;
 };
@@ -69,8 +87,9 @@ struct CameraRays {
 };
 struct Intersection {
   const Surface *surface;
-  double t;
+  double depth;
   math::Vec3 local_point;
+  math::Vec3 local_normal{{0, 0, 1}};
   RenderTarget::color_type tint{1, 1, 1, 1};
   double coverage() const { return tint[3]; }
 };

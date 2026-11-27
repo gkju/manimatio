@@ -70,6 +70,8 @@ smodel::SDFKind::Exact)` describes the local XY plane. The factory creates
 the three coordinate Params once. The marcher binds local points and calls
 the usual `Expr::evaluate()`.
 Distances are negative inside. `SDFKind::Estimate` is the default.
+To describe an existing expression directly, pass its three coordinate Params
+to `SdfRenderDesc{expr, kind, x, y, z}`. A field may use any subset of them.
 Mark a true local distance with `SDFKind::Exact`. Estimates use damped
 steps, a gradient-based proximity check, and refinement across observed sign
 changes. A heuristic can still miss a feature if it steps across both sides.
@@ -77,9 +79,11 @@ changes. A heuristic can still miss a feature if it steps across both sides.
 80% of each estimated distance. Exact SDFs use the full distance.
 Exhausting the budget returns a miss. On an unbounded ray, a positive estimate
 that grows and then overflows also gives a miss. A nonfinite first sample or
-NaN indicates an invalid field.
+NaN indicates an invalid field. A zero with no measurable gradient has no
+surface normal and gives a miss for both camera and shadow rays.
 
-At zero scale a surface collapses to a point and contributes no coverage. Other
+The CPU renderer skips a surface while one or more placement axes have collapsed.
+A sphere with a finite, nonpositive radius also contributes no coverage. Other
 surface placements need an invertible affine transform. The intersector subtracts
 the object's world origin before applying its inverse linear transform. This
 preserves local detail when the object and camera are far from the world origin.
@@ -556,8 +560,10 @@ content by default. Explicit page settings in the source take precedence.
 one graph operand, so the caption updates when a supplied Param or Expr changes.
 Plain values become constants. The caption copies C arrays, spans, string views
 and initializer lists at authoring time. Formatted text becomes Typst markup.
-Double literal braces as in `std::format`. To set raster resolution on a
-formatted caption, use `gfx::typst(pattern).dpi(384).format(args...)`.
+Double literal braces as in `std::format`. Use `gfx::typst(384, pattern, args...)`
+for a compile-time checked format string at 384 DPI. For a pattern loaded at
+runtime, `gfx::typst(pattern).dpi(384).format(args...)` reports malformed
+formats as `TypstErrorStage::InvalidInput` during layout.
 
 To pass values as data, bind the names the document reads from `sys.inputs`.
 The source stays identical across frames. Changes to an input still trigger
@@ -585,13 +591,15 @@ positions as digits change. To pin the start of a growing whole label, use
 uniform scale. [Typst inline boxes](https://typst.app/docs/reference/layout/box/)
 
 The CPU renderer rasterizes that page when its source expression changes.
+Each SVG raster is limited to 67,108,864 pixels (256 MiB of RGBA8).
 One inch of native page size corresponds to one scene unit before layout.
 The page and filled circles lie in the object's XZ plane, with +Z up.
 SVG swatches use linearized sRGB as scene colors, with white at one. Texels
 are converted to premultiplied ACEScg before bilinear filtering. Page coverage
 transmits the uncovered share of camera and shadow rays. Surfaces that meet a
 camera ray at the same depth, within floating-point roundoff, are composited
-in scene order. The first is the front layer. Partial coverage lets the next
+in scene order. Coplanar drawings share one plane equation for the frame and
+retain their own texture coordinates. The first is the front layer. Partial coverage lets the next
 layer show through. Text defaults to
 white emission multiplied by the SVG colors. A Blender adapter can consume
 the vector geometry directly. Blender's

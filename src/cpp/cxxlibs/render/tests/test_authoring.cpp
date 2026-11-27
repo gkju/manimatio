@@ -1,6 +1,7 @@
 #include <OpenImageIO/imageio.h>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -235,12 +236,29 @@ TEST_CASE("Fitted coplanar pages composite in scene order", "[render][typst][lay
   disk->material = smodel::Emission{smodel::SceneColor{0, 0, 1}};
   auto camera = scene.resolved_camera();
   camera.frame.rect.size = math::Vec2{{1, 1}};
+  smodel::Transform placement;
+  double label_x = 0;
   SECTION("orthographic") { first->layout.sizing = smodel::FitHeight{0.61}; }
-  SECTION("perspective") {
+  SECTION("translated and rotated with a close orthographic camera") {
+    placement = smodel::Transform::translation(10, 7, 3) * smodel::Transform::rotation_z(1.0);
+    camera.frame.transform = smodel::front_frame({}, math::Vec3{{0, -0.5, 0}}).transform;
+    first->layout.sizing = smodel::FitHeight{0.61};
+  }
+  SECTION("translated and rotated with a perspective camera") {
+    placement = smodel::Transform::translation(150, 105, 45) * smodel::Transform::rotation_z(1.0);
     camera.frame.transform =
         smodel::Transform::translation(0, -3, 1) * smodel::Transform::rotation_x(1.25);
     camera.projection = smodel::PerspectiveProjection{.vertical_fov = 0.35};
   }
+  SECTION("separate object origins on the same tilted plane") {
+    placement = smodel::Transform::translation(150, 105, 45) * smodel::Transform::rotation_z(1.0);
+    camera.frame.transform = smodel::front_frame({}, math::Vec3{{0, -0.5, 0}}).transform;
+    label_x = 0.0625;
+  }
+  first->set_transform(placement * smodel::Transform::translation(label_x, 0, 0));
+  second->set_transform(placement);
+  disk->set_transform(placement);
+  camera.frame.transform = placement * camera.frame.transform;
   auto layers = render::prepare(scene);
   auto front_only = render::prepare(smodel::Scene{{first}});
   const auto front = render_image(front_only, camera, 63, 63);
@@ -261,8 +279,11 @@ TEST_CASE("Fitted coplanar pages composite in scene order", "[render][typst][lay
   REQUIRE(covered > 100);
   REQUIRE(misordered == 0);
 
+  auto disk_first = render::prepare(smodel::Scene{{disk, second, first}});
+  REQUIRE(render_image(disk_first, camera, 1, 1)[0, 0][2] == 1);
+
   // A disk physically in front occludes both pages, even when added last.
-  disk->position[1] = -1e-8;
+  disk->set_transform(placement * smodel::Transform::translation(0, -1e-8, 0));
   layers = render::prepare(scene);
   pixels = render_image(layers, camera, 63, 63);
   REQUIRE(pixels[31, 31][2] == 1);
@@ -317,6 +338,18 @@ TEST_CASE("Scene captions accept format arguments and native Typst bindings",
   const auto black = draw();
   REQUIRE(black[0] == 0);
   REQUIRE(black[3] == 1);
+}
+
+TEST_CASE("Rendering reports an oversized Typst raster without losing the scene", "[render][typst]") {
+  smodel::Scene scene;
+  const auto caption = "#rect(width: 1in, height: 1in, fill: white, stroke: none)";
+  math::Param source{gfx::typst(caption).dpi(1e9f)};
+  scene.AddTypst(source);
+  auto prepared = render::prepare(scene);
+  const auto camera = scene.resolved_camera();
+  REQUIRE_THROWS_WITH(render_image(prepared, camera, 1, 1), Catch::Matchers::ContainsSubstring("pixel limit"));
+  source.set(gfx::typst(caption));
+  REQUIRE(render_image(prepared, camera, 1, 1)[0, 0][3] == 1);
 }
 
 TEST_CASE("A reserved Typst number leaves the equation and unit in place",

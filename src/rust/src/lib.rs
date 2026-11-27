@@ -79,45 +79,53 @@ pub mod ffi {
 }
 
 pub fn rasterize_svg(svg: &str, dpi: f32) -> ffi::RasterResult {
-    let opt = usvg::Options::default();
-    
-    let tree = match usvg::Tree::from_str(svg, &opt) {
-        Ok(t) => t,
-        Err(e) => {
-            return ffi::RasterResult {
-                width: 0, height: 0, data: vec![],
-                error: format!("SVG parsing failed: {:?}", e),
-            }
-        }
+    const MAX_PIXELS: u64 = 64 * 1024 * 1024; // 256 MiB of RGBA8 per raster.
+    let error = |message| ffi::RasterResult {
+        width: 0,
+        height: 0,
+        data: Vec::new(),
+        error: message,
+    };
+    if !dpi.is_finite() || dpi <= 0.0 {
+        return error("DPI must be finite and positive".into());
+    }
+    let tree = match usvg::Tree::from_str(svg, &usvg::Options::default()) {
+        Ok(tree) => tree,
+        Err(e) => return error(format!("SVG parsing failed: {e}")),
     };
 
-    // Standard SVG coordinates assume 96 pixels per inch
+    // SVG uses 96 pixels per inch.
     let scale = dpi / 96.0;
-
-    let w = (tree.size().width() * scale).ceil() as u32;
-    let h = (tree.size().height() * scale).ceil() as u32;
-    
-    if w == 0 || h == 0 {
-        return ffi::RasterResult {
-            width: 0, height: 0, data: vec![],
-            error: "Invalid SVG dimensions (0-width or 0-height)".to_string(),
-        };
+    let width = (tree.size().width() * scale).ceil() as u32;
+    let height = (tree.size().height() * scale).ceil() as u32;
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 {
+        return error("SVG raster has zero width or height".into());
+    }
+    if pixels > MAX_PIXELS {
+        return error(format!(
+            "SVG raster at {dpi} DPI exceeds the {MAX_PIXELS} pixel limit ({width} x {height})"
+        ));
     }
 
-    let mut pixmap = match tiny_skia::Pixmap::new(w, h) {
-        Some(p) => p,
-        None => return ffi::RasterResult { 
-            width: 0, height: 0, data: vec![], 
-            error: "Failed to allocate pixel map".to_string() 
-        }
+    let bytes = pixels as usize * 4;
+    let mut data = Vec::new();
+    if data.try_reserve_exact(bytes).is_err() {
+        return error(format!("Cannot allocate {bytes} bytes for the SVG raster"));
+    }
+    data.resize(bytes, 0);
+    let Some(mut pixmap) = tiny_skia::PixmapMut::from_bytes(&mut data, width, height) else {
+        return error("Unsupported SVG raster dimensions".into());
     };
-
     let transform = tiny_skia::Transform::from_scale(scale, scale);
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    resvg::render(&tree, transform, &mut pixmap);
 
-    let data = pixmap.take();
-
-    ffi::RasterResult { width: w, height: h, data, error: String::new() }
+    ffi::RasterResult {
+        width,
+        height,
+        data,
+        error: String::new(),
+    }
 }
 
 fn valid_coverage(width: u32, height: u32, alpha: &[f32]) -> bool {

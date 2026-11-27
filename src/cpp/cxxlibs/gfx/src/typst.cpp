@@ -7,7 +7,9 @@ module;
 #include <cstdint>
 #include <exception>
 #include <expected>
+#include <format>
 #include <map>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -53,6 +55,19 @@ std::string detail::utf8_character(char32_t codepoint) {
   }
 }
 
+void TypstSource::format_code(std::format_args args) {
+  if (!code_)
+    return;
+  try {
+    *code_ = std::vformat(*code_, args);
+  } catch (const std::format_error &error) {
+    code_ = std::unexpected(TypstError{
+        TypstErrorStage::InvalidInput,
+        std::format("Invalid Typst format string ({}). Double literal braces in the source.\n{}", error.what(),
+                    *code_)});
+  }
+}
+
 Result<TypstLayout> TypstSource::layout_code(const std::string &code) const {
   try {
     const auto page =
@@ -88,6 +103,8 @@ Result<TypstRaster> TypstLayout::rgba(float dpi) const {
     for (std::size_t i = 0; i < raster.data.size(); ++i)
       channels[i] = raster.data.data()[i] / 255.0f;
     return std::move(frame).freeze();
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(TypstError{TypstErrorStage::Rasterize, "Cannot allocate the Typst framebuffer"});
   } catch (const std::invalid_argument &error) {
     return invalid_input(error);
   }

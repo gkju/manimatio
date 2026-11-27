@@ -37,6 +37,8 @@ struct PreparedScene {
     math::Expr<smodel::Transform> world_from_local;
     Geometry geometry;
     std::vector<smodel::Material> materials;
+    // Retain a native sphere's radius so an empty sphere can skip ray marching.
+    std::optional<math::Expr<double>> sphere_radius;
   };
   struct PointLight {
     uuids::uuid id;

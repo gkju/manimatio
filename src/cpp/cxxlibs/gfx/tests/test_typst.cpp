@@ -104,6 +104,11 @@ TEST_CASE("Typst errors are surfaced as ADT errors", "[gfx][typst]") {
   REQUIRE_FALSE(invalid_dpi.has_value());
   REQUIRE(invalid_dpi.error().stage == gfx::TypstErrorStage::InvalidInput);
 
+  auto oversized = gfx::typst(fixed_page_typst()).dpi(1e9f).rgba();
+  REQUIRE_FALSE(oversized);
+  REQUIRE(oversized.error().stage == gfx::TypstErrorStage::Rasterize);
+  REQUIRE(oversized.error().message.find("pixel limit") != std::string::npos);
+
   const std::string invalid_utf8(1, static_cast<char>(0xff));
   auto invalid_source = gfx::typst(invalid_utf8).layout();
   REQUIRE_FALSE(invalid_source);
@@ -117,6 +122,20 @@ TEST_CASE("Typst errors are surfaced as ADT errors", "[gfx][typst]") {
   const auto invalid_svg = gfx::TypstLayout{invalid_utf8, {}}.rgba(96);
   REQUIRE_FALSE(invalid_svg);
   REQUIRE(invalid_svg.error().stage == gfx::TypstErrorStage::InvalidInput);
+}
+
+TEST_CASE("Typst format errors identify the source and keep their error stage", "[gfx][typst][expression]") {
+  math::Param<double> t{0.5};
+  const std::string pattern = "#let f(x) = { x }\n{}";
+  const auto invalid = gfx::typst(pattern).format(t).evaluate();
+  for (const auto &layout : {invalid.layout(), invalid.layout_content()}) {
+    REQUIRE_FALSE(layout);
+    REQUIRE(layout.error().stage == gfx::TypstErrorStage::InvalidInput);
+    REQUIRE(layout.error().message.find(pattern) != std::string::npos);
+  }
+  const auto valid = gfx::typst(384, "#let f(x) = {{ x }}\n{}", t).evaluate();
+  REQUIRE(valid.code() == "#let f(x) = { x }\n0.5");
+  REQUIRE(valid.raster_dpi() == 384);
 }
 
 struct Tick {

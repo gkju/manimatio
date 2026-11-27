@@ -22,11 +22,16 @@ enum class SDFKind { Estimate, Exact };
 
 struct SdfRenderDesc {
   math::Expr<double> expr;
-  SDFKind kind = SDFKind::Estimate;
+  SDFKind kind;
   // The renderer sets these to the sample position in the object's local coordinates.
   math::Param<double> x, y, z;
   // Material index at the hit point. Omit to use slot zero.
   std::optional<math::Expr<std::size_t>> material_slot;
+
+  SdfRenderDesc(math::Expr<double> expr, SDFKind kind, math::Param<double> x, math::Param<double> y,
+                math::Param<double> z, std::optional<math::Expr<std::size_t>> material_slot = {})
+      : expr(std::move(expr)), kind(kind), x(std::move(x)), y(std::move(y)), z(std::move(z)),
+        material_slot(std::move(material_slot)) {}
 };
 
 // Call distance once to build the expression from local x, y and z.
@@ -35,7 +40,7 @@ SdfRenderDesc make_sdf(F &&distance, SDFKind kind = SDFKind::Estimate) {
   math::Param<double> x, y, z;
   auto expr = std::forward<F>(distance)(
       math::Expr<double>{x}, math::Expr<double>{y}, math::Expr<double>{z});
-  return {std::move(expr), kind, std::move(x), std::move(y), std::move(z), {}};
+  return {std::move(expr), kind, std::move(x), std::move(y), std::move(z)};
 }
 
 struct SphereDesc {
