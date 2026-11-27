@@ -35,7 +35,6 @@ struct Framebuffer {
   static constexpr ColorEncoding encoding = Encoding;
   using color_type = Color<Encoding, Channel>;
 
-  // Borrow the four scalar channels, including tensors with strided channels.
   class PixelReference {
     Channel *first_channel;
     std::size_t channel_stride;
@@ -44,7 +43,8 @@ struct Framebuffer {
     PixelReference(Channel *first_channel, std::size_t channel_stride)
         : first_channel(first_channel), channel_stride(channel_stride) {}
     PixelReference(const PixelReference &) = default;
-    // Copies borrow. Moving would make std::swap's temporary alias its input.
+    // std::swap's temporary would still refer to the first pixel. Its first write
+    // would overwrite that saved value and leave both pixels with the same color.
     PixelReference(PixelReference &&) = delete;
 
     Channel &operator[](std::size_t channel) const {
@@ -58,7 +58,6 @@ struct Framebuffer {
         (*this)[channel] = color[channel];
       return *this;
     }
-    // Pixel-to-pixel assignment copies values, rather than rebinding the view.
     PixelReference &operator=(const PixelReference &other) {
       return *this = static_cast<color_type>(other);
     }
@@ -87,10 +86,9 @@ struct Framebuffer {
     return {&view[row, column, 0], view.stride(2)};
   }
 
-  // The retained image owns this allocation; no pixels are copied.
   Image<Encoding, Channel> freeze() && {
     Image<Encoding, Channel> image{std::move(pixels).freeze()};
-    pixels = decltype(pixels){};
+    pixels = decltype(pixels){}; // Reset the extents along with the moved buffer.
     return image;
   }
 };

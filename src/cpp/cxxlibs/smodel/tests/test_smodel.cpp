@@ -73,7 +73,7 @@ TEST_CASE("Scene object identity and primitives", "[smodel][objects]") {
                            square_id.begin(), square_id.end()));
   REQUIRE_FALSE(std::equal(circle_id.begin(), circle_id.end(), typst_id.begin(),
                            typst_id.end()));
-  REQUIRE(Circle::radius == 1.0);
+  REQUIRE(circle->radius.evaluate() == 1.0);
   REQUIRE(Square::edge_length == 2.0);
 
   Scene scene;
@@ -88,10 +88,18 @@ TEST_CASE("Scene object identity and primitives", "[smodel][objects]") {
 }
 
 TEST_CASE("Render descriptor expression", "[smodel][render]") {
+  STATIC_REQUIRE_FALSE(std::is_constructible_v<SdfRenderDesc, math::Expr<double>, SDFKind>);
   math::Param<double> distance{2.0};
-  render_desc_t desc{SdfRenderDesc{distance}};
-  REQUIRE(std::get<SdfRenderDesc>(desc).expr.evaluate() == 2.0);
-
+  auto sdf = make_sdf([&](auto x, auto, auto) { return x + distance; });
+  REQUIRE(sdf.kind == SDFKind::Estimate);
+  REQUIRE(sdf.expr.evaluate() == 2.0);
+  sdf.x.set(3.0);
   distance = -1.0;
-  REQUIRE(std::get<SdfRenderDesc>(desc).expr.evaluate() == -1.0);
+  REQUIRE(sdf.expr.evaluate() == 2.0);
+
+  math::Param<double> x, y, z;
+  const SdfRenderDesc exact{x + z, SDFKind::Exact, x, y, z};
+  REQUIRE(exact.kind == SDFKind::Exact);
+  z.set(4.0);
+  REQUIRE(exact.expr.evaluate() == 4.0);
 }

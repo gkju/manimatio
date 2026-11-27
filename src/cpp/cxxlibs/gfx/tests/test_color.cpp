@@ -6,6 +6,7 @@
 #include <type_traits>
 
 import gfx;
+import math;
 
 using namespace gfx;
 
@@ -21,7 +22,7 @@ TEST_CASE("Color conversions preserve their reference and luminance units",
   STATIC_REQUIRE_FALSE(
       std::is_convertible_v<DisplayColor, Color<encodings::DisplayP3>>);
 
-  const SceneColor color{4.0f, -0.5f, 0.25f, 0.75f};
+  const SceneColor color{math::Vec<float, 4>{{4.0f, -0.5f, 0.25f, 0.75f}}};
   const Color<encodings::ACEScg, double> precise{color};
   REQUIRE(precise[0] == 4.0);
   REQUIRE(precise[1] == -0.5);
@@ -133,7 +134,7 @@ TEST_CASE(
 
   const Color<p3_nits, double> red{100, 0, 0};
   const Color<encodings::LinearRec2020Nits, double> converted{red};
-  REQUIRE(converted[2] < -0.1); // P3 red really lies outside Rec.2020.
+  REQUIRE(converted[2] < -0.1); // P3 red lies outside Rec.2020.
   REQUIRE_THROWS_AS((Color<encodings::Rec2100PQ, double>{red}),
                     std::domain_error);
 

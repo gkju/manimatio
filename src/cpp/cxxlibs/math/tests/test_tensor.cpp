@@ -73,8 +73,7 @@ TEST_CASE("Tensor shapes support static dynamic and scalar extents",
 
   math::Tensor<int, 2, 3> fixed{{1, 2, 3, 4, 5, 6}};
   REQUIRE(fixed[1, 2] == 6);
-  math::Tensor<int, math::DynExtent, 3> from_shape(
-      math::Tensor<int, math::DynExtent, 3>::Shape{2, 3});
+  math::Tensor<int, math::DynExtent, 3> from_shape(math::Tensor<int, math::DynExtent, 3>::Shape{2, 3});
   REQUIRE(from_shape.size() == 6);
 }
 

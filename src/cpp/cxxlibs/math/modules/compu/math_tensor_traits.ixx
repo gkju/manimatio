@@ -23,7 +23,6 @@ export namespace math {
 // Tensor call overloads can accept graph handles without importing nodes.
 template <typename T> class Expr;
 
-// Reader protocol: a static rank, integral extents and const indexing.
 template <typename T>
 concept TensorLike =
     requires(const std::remove_cvref_t<T> &value) {
@@ -61,8 +60,8 @@ template <typename T> auto operand_shape_type() {
 template <typename T>
 using shape_t = typename decltype(operand_shape_type<T>())::type;
 
-// Prefer the declared value type: indexing may return a borrowing proxy.
-// Readers returning values or references can omit both aliases.
+// A tensor's operator[] can return a proxy that points into its buffer.
+// Use the declared element type when copying those values.
 template <typename T> auto operand_element_type() {
   using V = std::remove_cvref_t<T>;
   if constexpr (!TensorLike<V>)

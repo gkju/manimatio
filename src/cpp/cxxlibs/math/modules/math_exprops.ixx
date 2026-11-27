@@ -23,7 +23,6 @@ concept IsExpr = requires(const std::remove_cvref_t<T> &t) {
   { t.get_node() } -> std::convertible_to<std::shared_ptr<GraphNode>>;
 };
 
-// Plain arguments keep their type; graph handles contribute their value type.
 template <typename T> struct extract_value_type {
   using type = std::remove_cvref_t<T>;
 };
@@ -34,7 +33,6 @@ template <IsExpr T> struct extract_value_type<T> {
 
 template <typename T> using expr_value_t = typename extract_value_type<T>::type;
 
-// Handles retain their node identity; constants own a copy of plain values.
 template <typename T> auto get_node_from(const T &value) {
   if constexpr (IsExpr<T>) {
     return value.get_node();
@@ -43,8 +41,7 @@ template <typename T> auto get_node_from(const T &value) {
   }
 }
 
-// Record a host callable and its dependencies without evaluating them.
-// FuncNode is opaque to graph compilers; lowering needs a known operation.
+// The callback runs on the CPU at evaluation time. Its inputs remain visible in the graph.
 template <typename F, typename... Args>
 auto apply(F &&function, const Args &...args) {
   using R =
@@ -61,7 +58,6 @@ auto apply(F &&function, const Args &...args) {
 } // namespace math
 
 namespace math::detail {
-// Views and other readers need an owning Tensor copy when captured.
 template <typename T>
 concept NeedsTensorCopy =
     TensorLike<T> && !IsExpr<T> && !is_tensor<std::remove_cvref_t<T>> &&
@@ -72,7 +68,7 @@ template <typename T>
 concept CapturableOperand =
     NeedsTensorCopy<T> || std::copy_constructible<std::remove_cvref_t<T>>;
 
-// Expr/Param keep their nodes; plain readers are copied into a Tensor.
+// The graph may outlive a view's buffer, so copy its elements into an owning Tensor.
 template <CapturableOperand T> auto capture_operand(const T &value) {
   if constexpr (NeedsTensorCopy<T>) {
     return generate_tensor_result<element_t<T>, ResultKind::Tensor>(
@@ -127,8 +123,6 @@ auto make_intrinsic(const V &...values)
   return make_intrinsic<Op, Result>(values...);
 }
 
-// Each shorthand differs only in opcode; make_intrinsic owns the constraints
-// and the rules for capturing operands.
 #define MATH_EXPR_UNARY(name, Op)                                              \
   template <IsExpr A>                                                          \
   auto name(const A &a) -> decltype(make_intrinsic<IntrinsicOpType::Op>(a)) {  \
@@ -157,6 +151,7 @@ MATH_EXPR_UNARY(log, Log)
 MATH_EXPR_UNARY(sqrt, Sqrt)
 MATH_EXPR_UNARY(abs, Abs)
 MATH_EXPR_BINARY(atan2, Atan2)
+MATH_EXPR_BINARY(hypot, Hypot)
 MATH_EXPR_BINARY(pow, Pow)
 MATH_EXPR_BINARY(min, Min)
 MATH_EXPR_BINARY(max, Max)

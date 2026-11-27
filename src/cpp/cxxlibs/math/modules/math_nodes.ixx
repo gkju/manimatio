@@ -40,9 +40,10 @@ public:
   ValueNode(T val) : value(std::move(val)) {}
   T compute() const override { return value; }
   void set(T val) {
+    // A throwing assignment must leave dependent expressions dirty.
+    this->mark_dirty();
     value = std::move(val);
     this->cached_value = value;
-    this->mark_dirty();
     this->is_dirty = false;
   }
   T get() const { return value; }
@@ -109,6 +110,9 @@ public:
   T get() const { return this->evaluate(); }
 
   bool is_tracking() const noexcept { return static_cast<bool>(tracked_); }
+  std::shared_ptr<ComputationNode<T>> tracked_source() const {
+    return tracked_;
+  }
 
   std::vector<std::shared_ptr<const GraphNode>> get_children() const override {
     if (!tracked_)
@@ -169,11 +173,15 @@ public:
   }
   R compute() const override {
     // Reject unsupported signatures before running any input callbacks.
-    if constexpr (Implementation::supported)
+    if constexpr (!Implementation::supported)
+      throw UnsupportedIntrinsic(Op);
+    else if constexpr (requires {
+                         { implementation.evaluate_inputs(inputs) } -> std::same_as<R>;
+                       })
+      return implementation.evaluate_inputs(inputs);
+    else
       return inputs.evaluate(
           [this](const Args &...values) { return invoke(values...); });
-    else
-      throw UnsupportedIntrinsic(Op);
   }
   std::vector<std::shared_ptr<const GraphNode>> get_children() const override {
     return inputs.children();

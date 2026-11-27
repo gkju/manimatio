@@ -3,7 +3,9 @@ module;
 #include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <limits>
 #include <numbers>
+#include <stdexcept>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -14,18 +16,62 @@ import math;
 
 export namespace smodel {
 class Transform;
-}
+
+enum class CoordinateSpace { Local, Global };
+
+// A local position is relative to the object supplied at conversion time.
+template <CoordinateSpace Space> struct Coordinates {
+  math::Vec3 value{};
+
+  constexpr Coordinates() = default;
+  constexpr Coordinates(double x, double y, double z) : value{{x, y, z}} {}
+  constexpr explicit Coordinates(math::Vec3 value) : value(value) {}
+  constexpr explicit operator math::Vec3() const { return value; }
+  constexpr double &operator[](std::size_t axis) & { return value[axis]; }
+  constexpr double operator[](std::size_t axis) const & { return value[axis]; }
+};
+
+using LocalCoordinates = Coordinates<CoordinateSpace::Local>;
+using GlobalCoordinates = Coordinates<CoordinateSpace::Global>;
+} // namespace smodel
 
 // Declare these before Expr<Transform> instantiates graph nodes below.
 export namespace math {
 template <> TypeDesc type_descriptor<smodel::Transform>();
 template <> ConstantView constant_view(const smodel::Transform &value);
+template <> TypeDesc type_descriptor<smodel::LocalCoordinates>();
+template <> TypeDesc type_descriptor<smodel::GlobalCoordinates>();
+template <> ConstantView constant_view(const smodel::LocalCoordinates &value);
+template <> ConstantView constant_view(const smodel::GlobalCoordinates &value);
 } // namespace math
 
 namespace smodel::detail {
 template <typename T>
 concept TransformScalar = std::convertible_to<math::expr_value_t<T>, double>;
 } // namespace smodel::detail
+
+namespace smodel::detail::homogeneous {
+// clang-format off
+inline constexpr math::Matrix4x4 identity{{
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1}};
+
+// (x, y, z) -> (x, y, z, 0). Add w_axis to represent a position.
+inline constexpr math::Matrix<double, 4, 3> append_zero_w{{
+    1, 0, 0,
+    0, 1, 0,
+    0, 0, 1,
+    0, 0, 0}};
+// clang-format on
+
+// Selects (x, y, z) before the perspective divide.
+inline constexpr auto select_xyz = append_zero_w.transpose();
+
+// Adding this axis to (x, y, z, 0) gives a homogeneous position.
+inline constexpr math::Vec<double, 4> w_axis{{0, 0, 0, 1}};
+} // namespace smodel::detail::homogeneous
 
 export namespace smodel {
 struct Rect {
@@ -35,12 +81,7 @@ struct Rect {
 
 // Right-handed, column vectors: parent * local applies local first.
 class Transform {
-  // clang-format off
-  math::Matrix4x4 values_{{1.0, 0.0, 0.0, 0.0,
-                          0.0, 1.0, 0.0, 0.0,
-                          0.0, 0.0, 1.0, 0.0,
-                          0.0, 0.0, 0.0, 1.0}};
-  // clang-format on
+  math::Matrix4x4 values_ = detail::homogeneous::identity;
 
 public:
   constexpr Transform() = default;
@@ -90,16 +131,24 @@ public:
     requires std::same_as<math::expr_value_t<V>, math::Vec3>
   static auto translation(const V &offset);
 
-  template <detail::TransformScalar T>
-  static constexpr auto uniform_scale(const T &factor) {
-    const auto scale = math::cast<double>(factor);
-    using Scalar = std::remove_cvref_t<decltype(scale)>;
+  template <detail::TransformScalar X, detail::TransformScalar Y,
+            detail::TransformScalar Z>
+  static constexpr auto scale(const X &x, const Y &y, const Z &z) {
+    using Scalar = std::conditional_t<math::IsExpr<X> || math::IsExpr<Y> ||
+                                          math::IsExpr<Z>,
+                                      math::Expr<double>, double>;
     const Scalar zero{0}, one{1};
-    const Scalar entries[4][4]{{scale, zero, zero, zero},
-                               {zero, scale, zero, zero},
-                               {zero, zero, scale, zero},
+    const Scalar entries[4][4]{{math::cast<double>(x), zero, zero, zero},
+                               {zero, math::cast<double>(y), zero, zero},
+                               {zero, zero, math::cast<double>(z), zero},
                                {zero, zero, zero, one}};
     return from_entries(entries);
+  }
+
+  template <detail::TransformScalar T>
+  static constexpr auto uniform_scale(const T &factor) {
+    const auto value = math::cast<double>(factor);
+    return scale(value, value, value);
   }
 
   template <detail::TransformScalar T>
@@ -119,6 +168,45 @@ public:
     return Transform{math::matmul(parent.values_, local.values_)};
   }
 
+  // The affine matrix form maps every position to homogeneous w = 1.
+  constexpr bool has_affine_form() const {
+    return values_[3, 0] == 0 && values_[3, 1] == 0 && values_[3, 2] == 0 &&
+           values_[3, 3] == 1;
+  }
+
+  // For affine transforms the upper 3×3 maps directions and the last column
+  // places the local origin in the parent frame.
+  constexpr math::Matrix<double, 3, 3> linear_part() const {
+    math::Matrix<double, 3, 3> linear;
+    for (std::size_t row = 0; row < 3; ++row)
+      for (std::size_t column = 0; column < 3; ++column)
+        linear[row, column] = values_[row, column];
+    return linear;
+  }
+  constexpr math::Vec3 translation_part() const {
+    return math::Vec3{{values_[0, 3], values_[1, 3], values_[2, 3]}};
+  }
+
+  Transform inverse() const {
+    if (!has_affine_form())
+      return Transform{math::inverse(values_)};
+
+    // Invert the 3×3 separately so a large translation cannot affect the singularity check.
+    const auto translation = translation_part();
+    for (std::size_t axis = 0; axis < 3; ++axis)
+      if (!std::isfinite(translation[axis]))
+        throw std::domain_error("Cannot invert a nonfinite transform");
+    const auto inverse_linear = math::inverse(linear_part());
+    Transform inverse;
+    for (std::size_t row = 0; row < 3; ++row) {
+      inverse[row, 3] =
+          inverse_translation_component(inverse_linear, row, translation);
+      for (std::size_t column = 0; column < 3; ++column)
+        inverse[row, column] = inverse_linear[row, column];
+    }
+    return inverse;
+  }
+
   // Keep w for clipping or points at infinity, before a perspective divide.
   math::Vec<double, 4> homogeneous(math::Vec<double, 4> value) const {
     return math::matmul(values_, value);
@@ -131,8 +219,8 @@ public:
                        projected[2] / projected[3]}};
   }
 
-  // Transform a tangent at a point: projective scaling varies with position.
-  // Differentiating xyz/w preserves the usual affine vector transform.
+  // Under perspective, a direction depends on where it starts. Differentiate
+  // the projected position (xyz/w) at that point.
   math::Vec3 direction(math::Vec3 vector, math::Vec3 at_point = {}) const {
     const auto point = homogeneous(
         math::Vec<double, 4>{{at_point[0], at_point[1], at_point[2], 1}});
@@ -145,10 +233,23 @@ public:
   }
 
 private:
+  // Keep a small translation term when two much larger terms cancel in -L^-1*t.
+  static double inverse_translation_component(const math::Matrix<double, 3, 3> &inverse_linear, std::size_t row,
+                                              const math::Vec3 &translation) {
+    math::CompensatedSum sum;
+    for (std::size_t axis = 0; axis < 3; ++axis)
+      sum.add_product(-inverse_linear[row, axis], translation[axis]);
+    const long double value = sum.value();
+    if (!std::isfinite(value) ||
+        std::abs(value) > std::numeric_limits<double>::max())
+      throw std::domain_error("Transform inverse is not finite");
+    return static_cast<double>(value);
+  }
+
   template <typename Scalar>
   static constexpr auto from_entries(const Scalar (&entries)[4][4]) {
     if constexpr (math::IsExpr<Scalar>) {
-      // Fixed-size matrix construction keeps CPU evaluation in inline storage.
+      // Construct a Matrix4x4 directly so evaluating it needs no tensor allocation.
       auto matrix = [&]<std::size_t... I>(std::index_sequence<I...>) {
         using Constructor = math::Intrinsic<
             math::IntrinsicOpType::TensorConstruct,
@@ -192,15 +293,9 @@ private:
 template <math::IsExpr V>
   requires std::same_as<math::expr_value_t<V>, math::Vec3>
 auto Transform::translation(const V &offset) {
-  // Embed XYZ in a homogeneous vector, then put it in the final matrix column.
-  const math::Matrix<double, 4, 3> embed{{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}};
-  const math::Vec<double, 4> last_column{{0, 0, 0, 1}};
-  const auto translated_column =
-      math::contract<std::index_sequence<>, std::index_sequence<>>(
-          math::matmul(embed, offset), last_column);
-  const Transform identity;
-  return math::make_intrinsic<math::IntrinsicOpType::Cast, Transform>(
-      identity.matrix() + translated_column);
+  using enum math::IntrinsicOpType;
+  return translation(math::make_intrinsic<ElementAt>(offset, 0uz), math::make_intrinsic<ElementAt>(offset, 1uz),
+                     math::make_intrinsic<ElementAt>(offset, 2uz));
 }
 
 } // namespace smodel
@@ -212,12 +307,27 @@ template <typename T> auto transform_matrix(const T &transform) {
   else
     return static_cast<math::Matrix4x4>(transform);
 }
+
+template <typename Output, typename T, typename Position>
+auto transform_position(const T &transform, const Position &position) {
+  if constexpr (!math::IsExpr<T> && !math::IsExpr<Position>) {
+    return Output{transform.point(position.value)};
+  } else {
+    const auto position_xyzw = math::matmul(homogeneous::append_zero_w,
+                                            math::cast<math::Vec3>(position)) +
+                               homogeneous::w_axis;
+    const auto transformed_xyzw =
+        math::matmul(transform_matrix(transform), position_xyzw);
+    const auto xyz = math::matmul(homogeneous::select_xyz, transformed_xyzw);
+    const auto w = math::matmul(homogeneous::w_axis, transformed_xyzw);
+    return math::cast<Output>(xyz / w);
+  }
+}
 } // namespace smodel::detail
 
 export namespace smodel {
 
-// Compose through MatMul so graph readers see a matrix product, not an opaque
-// call.
+// Keep matrix multiplication visible in the expression graph.
 template <typename A, typename B>
   requires((math::IsExpr<A> || math::IsExpr<B>) &&
            std::same_as<math::expr_value_t<A>, Transform> &&
@@ -228,8 +338,64 @@ auto operator*(const A &parent, const B &local) {
                    detail::transform_matrix(local)));
 }
 
-// Rect is in local XY coordinates; the transform places it in world space.
-// A frame can also be a layout target. It does not imply clipping.
+template <typename T, typename Position>
+  requires(std::same_as<math::expr_value_t<T>, Transform> &&
+           std::same_as<math::expr_value_t<Position>, LocalCoordinates>)
+auto to_global(const T &local_to_global, const Position &position) {
+  return detail::transform_position<GlobalCoordinates>(local_to_global,
+                                                       position);
+}
+
+template <typename T, typename Position>
+  requires(std::same_as<math::expr_value_t<T>, Transform> &&
+           std::same_as<math::expr_value_t<Position>, GlobalCoordinates>)
+auto to_local(const T &local_to_global, const Position &position) {
+  if constexpr (math::IsExpr<T>) {
+    // Use a CPU callback until the graph has an inverse intrinsic.
+    const auto inverse = math::apply(
+        [](const Transform &transform) { return transform.inverse(); },
+        local_to_global);
+    return detail::transform_position<LocalCoordinates>(inverse, position);
+  } else {
+    return detail::transform_position<LocalCoordinates>(
+        local_to_global.inverse(), position);
+  }
+}
+
+// These expressions follow Param updates. Request new frames after reparenting an object.
+class TransformFrames {
+  math::Expr<Transform> local_;
+  math::Expr<Transform> parent_world_;
+  math::Expr<Transform> world_;
+
+public:
+  // Without a parent, local and world share the same expression node.
+  explicit TransformFrames(math::Expr<Transform> local)
+      : local_(std::move(local)), parent_world_(Transform{}), world_(local_) {}
+
+  TransformFrames(math::Expr<Transform> local,
+                  math::Expr<Transform> parent_world)
+      : local_(std::move(local)), parent_world_(std::move(parent_world)),
+        world_(parent_world_ * local_) {}
+
+  // Maps positions from the object's coordinates into its parent's frame.
+  math::Expr<Transform> local_transform() const { return local_; }
+  math::Expr<Transform> parent_world_transform() const { return parent_world_; }
+  math::Expr<Transform> world_transform() const { return world_; }
+
+  template <typename Position>
+    requires std::same_as<math::expr_value_t<Position>, LocalCoordinates>
+  auto to_global(const Position &position) const {
+    return smodel::to_global(world_, position);
+  }
+  template <typename Position>
+    requires std::same_as<math::expr_value_t<Position>, GlobalCoordinates>
+  auto to_local(const Position &position) const {
+    return smodel::to_local(world_, position);
+  }
+};
+
+// A frame places a local XY rectangle in the scene. Content may extend past its bounds.
 class Frame {
 public:
   Rect rect;
@@ -278,5 +444,22 @@ template <> inline TypeDesc type_descriptor<smodel::Transform>() {
 }
 template <> inline ConstantView constant_view(const smodel::Transform &value) {
   return constant_view(value.matrix());
+}
+
+template <> inline TypeDesc type_descriptor<smodel::LocalCoordinates>() {
+  return {typeid(smodel::LocalCoordinates),
+          TensorType{ScalarKind::F64, {StaticDim{3}}}};
+}
+template <> inline TypeDesc type_descriptor<smodel::GlobalCoordinates>() {
+  return {typeid(smodel::GlobalCoordinates),
+          TensorType{ScalarKind::F64, {StaticDim{3}}}};
+}
+template <>
+inline ConstantView constant_view(const smodel::LocalCoordinates &value) {
+  return constant_view(value.value);
+}
+template <>
+inline ConstantView constant_view(const smodel::GlobalCoordinates &value) {
+  return constant_view(value.value);
 }
 } // namespace math

@@ -1,0 +1,5 @@
+BasedOnStyle: LLVM
+ColumnLimit: 115
+AllowAllParametersOfDeclarationOnNextLine: false
+PenaltyBreakOpenParenthesis: 50
+PenaltyReturnTypeOnItsOwnLine: 1000000

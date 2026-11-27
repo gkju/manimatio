@@ -18,8 +18,7 @@ public:
     return {
         math::type_descriptor<int>(), math::ParamDesc{}, {math::Backend::Cpu}};
   }
-  std::vector<std::shared_ptr<const math::GraphNode>>
-  get_children() const override {
+  std::vector<std::shared_ptr<const math::GraphNode>> get_children() const override {
     return {};
   }
 };
@@ -42,8 +41,7 @@ public:
             math::IntrinsicDesc{math::IntrinsicOpType::Add, {}},
             {math::Backend::Cpu}};
   }
-  std::vector<std::shared_ptr<const math::GraphNode>>
-  get_children() const override {
+  std::vector<std::shared_ptr<const math::GraphNode>> get_children() const override {
     return inputs.children();
   }
 };

@@ -2,6 +2,7 @@ module;
 
 #include <concepts>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -42,6 +43,11 @@ public:
 
   void track(const Expr<T> &expr) { val->track(expr.get_node()); }
   void untrack() { val->untrack(); }
+  std::optional<Expr<T>> tracked_expression() const {
+    if (auto source = val->tracked_source())
+      return Expr<T>{std::move(source)};
+    return std::nullopt;
+  }
 
   Param &operator=(T value) {
     val->set(std::move(value));

@@ -12,6 +12,7 @@ name = "manimatio_rust_bin"
 path = "src/main.rs"
 
 [dependencies]
+comemo = "0.5.1"
 cxx = "1"
 typst = "0.14.2"
 typst-svg = "0.14.2"

@@ -2,7 +2,6 @@ module;
 
 #include <OpenColorIO/OpenColorIO.h>
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
@@ -10,6 +9,7 @@ module;
 #include <stdexcept>
 
 export module gfx:color;
+import math;
 
 export namespace gfx {
 
@@ -55,23 +55,25 @@ inline constexpr ColorEncoding DisplayP3{
 inline constexpr ColorEncoding LinearRec2020Nits{
     RgbSpace::Rec2020, TransferFunction::Linear, ColorReference::Display,
     LuminanceUnit::Nits};
-// These are PQ code values, not an ACES output transform.
+// Stores display luminance as PQ code values.
 inline constexpr ColorEncoding Rec2100PQ{
     RgbSpace::Rec2020, TransferFunction::PQ, ColorReference::Display,
     LuminanceUnit::Nits};
 } // namespace encodings
 
+inline constexpr char ocio_config_name[] =
+    "cg-config-v4.0.0_aces-v2.0_ocio-v2.5";
+
 } // namespace gfx
 
 namespace gfx::detail {
 
-using ColorVector = std::array<double, 3>;
 namespace OCIO = OCIO_NAMESPACE;
 
 const OCIO::ConstConfigRcPtr &color_config() {
-  // Keep space definitions independent of $OCIO and OCIO's default config.
-  static const auto config = OCIO::Config::CreateFromBuiltinConfig(
-      "cg-config-v4.0.0_aces-v2.0_ocio-v2.5");
+  // Use the same color space definitions regardless of the user's OCIO environment.
+  static const auto config =
+      OCIO::Config::CreateFromBuiltinConfig(ocio_config_name);
   return config;
 }
 
@@ -89,14 +91,14 @@ const char *linear_space_name(RgbSpace space) {
   throw std::invalid_argument("Unknown RGB space");
 }
 
-ColorVector apply_rgb(const OCIO::CPUProcessor &processor, ColorVector rgb) {
+math::Vec3 apply_rgb(const OCIO::CPUProcessor &processor, math::Vec3 rgb) {
   // OCIO evaluates RGB in float32, including for Color<encoding, double>.
-  std::array<float, 3> pixel{float(rgb[0]), float(rgb[1]), float(rgb[2])};
-  processor.applyRGB(pixel.data());
-  return {pixel[0], pixel[1], pixel[2]};
+  math::Vec<float, 3> pixel{{float(rgb[0]), float(rgb[1]), float(rgb[2])}};
+  processor.applyRGB(pixel.view().data_handle());
+  return math::Vec3{{pixel[0], pixel[1], pixel[2]}};
 }
 
-// Forward decodes stored RGB to linear; inverse encodes it again.
+// The forward direction decodes RGB to linear light.
 OCIO::TransformRcPtr transfer_transform(TransferFunction transfer,
                                         OCIO::TransformDirection direction) {
   if (transfer == TransferFunction::SRGB) {
@@ -109,7 +111,7 @@ OCIO::TransformRcPtr transfer_transform(TransferFunction transfer,
   }
   if (transfer == TransferFunction::PQ) {
     auto curve = OCIO::BuiltinTransform::Create();
-    // OCIO's PQ curve produces nits/100; our linear absolute colors use nits.
+    // OCIO decodes 100 nits to 1. Scale its result back to nits.
     auto nits = OCIO::MatrixTransform::Create();
     const double scale[16]{100, 0, 0,   0, 0, 100, 0, 0,
                            0,   0, 100, 0, 0, 0,   0, 1};
@@ -131,7 +133,7 @@ OCIO::TransformRcPtr transfer_transform(TransferFunction transfer,
 }
 
 template <TransferFunction Transfer, OCIO::TransformDirection Direction>
-ColorVector apply_transfer(ColorVector rgb) {
+math::Vec3 apply_transfer(math::Vec3 rgb) {
   if constexpr (Transfer == TransferFunction::Linear) {
     return rgb;
   } else {
@@ -144,7 +146,7 @@ ColorVector apply_transfer(ColorVector rgb) {
 }
 
 template <RgbSpace From, RgbSpace To>
-ColorVector convert_primaries(ColorVector rgb) {
+math::Vec3 convert_primaries(math::Vec3 rgb) {
   if constexpr (From == To) {
     return rgb;
   } else {
@@ -165,65 +167,58 @@ constexpr AlphaMode association(ColorEncoding encoding) {
 }
 
 template <ColorEncoding From, ColorEncoding To>
-ColorVector convert_rgb(ColorVector rgb, double alpha) {
+math::Vec3 convert_rgb(math::Vec3 rgb, double alpha) {
   constexpr auto from_alpha = association(From), to_alpha = association(To);
   if constexpr (From.space == To.space && From.transfer == To.transfer) {
     if constexpr (from_alpha == to_alpha)
       return rgb;
-    // Encoded association is just multiplication; no transfer-curve round trip.
+    // When alpha is applied in the stored color space, multiplication or division is enough.
     if constexpr (From.transfer == TransferFunction::Linear ||
                   (from_alpha != AlphaMode::PremultipliedLinear &&
                    to_alpha != AlphaMode::PremultipliedLinear)) {
-      for (auto &channel : rgb) {
-        if constexpr (from_alpha == AlphaMode::Straight)
-          channel *= alpha;
-        else
-          channel = alpha == 0 ? 0 : channel / alpha;
-      }
-      return rgb;
+      if constexpr (from_alpha == AlphaMode::Straight)
+        return rgb * alpha;
+      else
+        return alpha == 0 ? math::Vec3{} : rgb / alpha;
     }
   }
 
-  constexpr bool keep_associated =
+  // Keep linear RGB premultiplied through the conversion to preserve emission at zero alpha.
+  constexpr bool keep_premultiplied =
       from_alpha == AlphaMode::PremultipliedLinear &&
       to_alpha == AlphaMode::PremultipliedLinear;
   if constexpr (from_alpha == AlphaMode::PremultipliedEncoded)
-    for (auto &channel : rgb)
-      channel = alpha == 0 ? 0 : channel / alpha;
+    rgb = alpha == 0 ? math::Vec3{} : rgb / alpha;
   if constexpr (From.transfer == TransferFunction::PQ)
-    for (auto channel : rgb)
-      if (!(channel >= 0.0 && channel <= 1.0))
+    for (std::size_t channel = 0; channel < rgb.size(); ++channel)
+      if (!(rgb[channel] >= 0.0 && rgb[channel] <= 1.0))
         throw std::domain_error("PQ code values must be between 0 and 1");
 
   rgb = apply_transfer<From.transfer, OCIO::TRANSFORM_DIR_FORWARD>(rgb);
   if constexpr (from_alpha == AlphaMode::PremultipliedLinear &&
-                !keep_associated)
-    for (auto &channel : rgb)
-      channel = alpha == 0 ? 0 : channel / alpha;
+                !keep_premultiplied)
+    rgb = alpha == 0 ? math::Vec3{} : rgb / alpha;
   rgb = convert_primaries<From.space, To.space>(rgb);
-  // Linear associated RGB can carry emission even when alpha is zero.
-  if constexpr (to_alpha == AlphaMode::PremultipliedLinear && !keep_associated)
-    for (auto &channel : rgb)
-      channel *= alpha;
+  if constexpr (to_alpha == AlphaMode::PremultipliedLinear && !keep_premultiplied)
+    rgb = rgb * alpha;
 
   if constexpr (To.transfer == TransferFunction::PQ) {
-    // Absorb float32 conversion error at the endpoints, not gamut violations.
+    // Allow for OCIO's float rounding near black and the 10,000-nit PQ limit.
     const auto magnitude =
         std::max({std::abs(rgb[0]), std::abs(rgb[1]), std::abs(rgb[2])});
     const auto roundoff =
         64 * std::numeric_limits<float>::epsilon() * magnitude;
-    for (auto &channel : rgb) {
-      if (!std::isfinite(channel) ||
-          !(channel >= -roundoff && channel <= 10000.0 + roundoff))
+    for (std::size_t channel = 0; channel < rgb.size(); ++channel) {
+      if (!std::isfinite(rgb[channel]) ||
+          !(rgb[channel] >= -roundoff && rgb[channel] <= 10000.0 + roundoff))
         throw std::domain_error(
             "PQ requires luminance between 0 and 10000 nits");
-      channel = std::clamp(channel, 0.0, 10000.0);
+      rgb[channel] = std::clamp(rgb[channel], 0.0, 10000.0);
     }
   }
   rgb = apply_transfer<To.transfer, OCIO::TRANSFORM_DIR_INVERSE>(rgb);
   if constexpr (to_alpha == AlphaMode::PremultipliedEncoded)
-    for (auto &channel : rgb)
-      channel *= alpha;
+    rgb = rgb * alpha;
   return rgb;
 }
 
@@ -233,7 +228,7 @@ export namespace gfx {
 
 template <ColorEncoding Encoding, std::floating_point Channel = float>
 struct Color {
-  std::array<Channel, 4> rgba{0, 0, 0, 1};
+  math::Vec<Channel, 4> rgba{{0, 0, 0, 1}};
 
   static constexpr ColorEncoding encoding = Encoding;
   using channel_type = Channel;
@@ -246,8 +241,8 @@ struct Color {
   constexpr Color() = default;
   // Components are already encoded. Alpha never passes through the RGB curve.
   constexpr Color(Channel red, Channel green, Channel blue, Channel alpha = 1)
-      : rgba{red, green, blue, alpha} {}
-  constexpr explicit Color(std::array<Channel, 4> rgba) : rgba(rgba) {}
+      : rgba{{red, green, blue, alpha}} {}
+  constexpr explicit Color(math::Vec<Channel, 4> rgba) : rgba(rgba) {}
 
   template <ColorEncoding From, std::floating_point OtherChannel>
     requires(From.reference == Encoding.reference &&
@@ -258,7 +253,8 @@ struct Color {
         rgba[channel] = static_cast<Channel>(source[channel]);
     } else {
       const auto rgb = detail::convert_rgb<From, Encoding>(
-          {double(source[0]), double(source[1]), double(source[2])}, source[3]);
+          math::Vec3{{double(source[0]), double(source[1]), double(source[2])}},
+          source[3]);
       for (std::size_t channel = 0; channel < 3; ++channel)
         rgba[channel] = static_cast<Channel>(rgb[channel]);
       rgba[3] = static_cast<Channel>(source[3]);
