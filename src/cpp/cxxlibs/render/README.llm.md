@@ -6,8 +6,13 @@ and the tensor-backed framebuffer.
 
 ## CPU renderer
 
-Run `just snippet render sdf` in the configured development shell. The demo
-animates a sphere above a finite floor lit by an isotropic point light. It writes
+In the development shell, run `just preset=nix-release reconfigure` once, then
+`just preset=nix-release snippet render sdf`. nix-release is an optimised
+RelWithDebInfo build. The default nix-dev preset is an unoptimised Debug build,
+and nix-release-lto (`just release`) adds ThinLTO across the C++ libraries, the
+tests, the snippets and the Rust crate.
+
+The demo animates a sphere above a finite floor lit by an isotropic point light. It writes
 24 full-HD (1920×1080) float RGBA OpenEXR frames in ACEScg to
 `build/frames/sdf-demo/` and sRGB PNGs in `preview/` using an OpenColorIO display
 view. The executable accepts an output directory as its first argument.
@@ -225,8 +230,8 @@ The visualiser uses disks by default. Supply a callable from a value to a
 markers and an independent ring overlay. These commands render its five-second preview.
 
 ```sh
-cmake --build --preset nix-dev --target snippet_cxxlib_render_embeddings
-build/nix-dev/snippets/snippet_cxxlib_render_embeddings build/frames/embeddings-preview --preview
+cmake --build --preset nix-release --target snippet_cxxlib_render_embeddings
+build/nix-release/snippets/snippet_cxxlib_render_embeddings build/frames/embeddings-preview --preview
 ```
 
 ## Colors and images

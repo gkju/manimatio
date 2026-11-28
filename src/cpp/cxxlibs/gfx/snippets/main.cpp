@@ -83,9 +83,10 @@ gfx::Image<gfx::encodings::SRGB> align_colors(const gfx::Image<gfx::encodings::S
   return std::move(canvas).freeze();
 }
 
-int main() {
-  fs::create_directories("frames/mono");
-  fs::create_directories("frames/color");
+int main(int argc, char **argv) {
+  const fs::path output = argc > 1 ? argv[1] : "build/frames/gfx-demo";
+  fs::create_directories(output / "mono");
+  fs::create_directories(output / "color");
   float target_dpi = 768.0f;
   const int CANVAS_W = 1920;
   const int CANVAS_H = 1080;
@@ -150,11 +151,11 @@ int main() {
       frame_buffer_mono[p] = static_cast<uint8_t>(alpha * 255.0f);
     }
 
-    std::ostringstream ss;
-    ss << "frames/mono/frame_" << std::setw(2) << std::setfill('0') << i
-       << ".png";
-    save_image(ss.str(), CANVAS_W, CANVAS_H, 1, frame_buffer_mono.data());
-    std::cout << "\rSaved " << ss.str() << std::flush;
+    std::ostringstream name;
+    name << "frame_" << std::setw(2) << std::setfill('0') << i << ".png";
+    const std::string file = (output / "mono" / name.str()).string();
+    save_image(file, CANVAS_W, CANVAS_H, 1, frame_buffer_mono.data());
+    std::cout << "\rSaved " << file << std::flush;
   }
   std::cout << std::endl;
 
@@ -251,11 +252,11 @@ int main() {
           static_cast<uint8_t>(std::clamp(alpha * 255.0f, 0.0f, 255.0f));
     }
 
-    std::ostringstream ss;
-    ss << "frames/color/frame_" << std::setw(2) << std::setfill('0') << i
-       << ".png";
-    save_image(ss.str(), CANVAS_W, CANVAS_H, 4, frame_buffer_color.data());
-    std::cout << "\rSaved " << ss.str() << std::flush;
+    std::ostringstream name;
+    name << "frame_" << std::setw(2) << std::setfill('0') << i << ".png";
+    const std::string file = (output / "color" / name.str()).string();
+    save_image(file, CANVAS_W, CANVAS_H, 4, frame_buffer_color.data());
+    std::cout << "\rSaved " << file << std::flush;
   }
 
   std::cout << "\nDemo completed!" << std::endl;

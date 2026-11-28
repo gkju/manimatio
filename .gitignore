@@ -1,14 +1,8 @@
 /build/
-/compile_commands.json
-*.so
-*.dylib
-*.pyd
-*.dll
 .direnv/
 .vcpkg/
 .idea
 cmake-build-debug/
 src/rust/target/
-frames/
 .claude
 .codex

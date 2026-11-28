@@ -212,6 +212,4 @@ template <typename... Args>
                      code);
 }
 
-inline int forty_two() { return 42; }
-
 } // namespace gfx

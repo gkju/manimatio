@@ -17,16 +17,6 @@ use resvg::{tiny_skia, usvg};
 
 #[cxx::bridge]
 pub mod ffi {
-    struct RenderResult {
-        svg: String,
-        error: String,
-    }
-
-    struct SvgSequenceResult {
-        svgs: Vec<String>,
-        error: String,
-    }
-
     struct RasterResult {
         width: u32,
         height: u32,
@@ -55,7 +45,6 @@ pub mod ffi {
     }
 
     extern "Rust" {
-        fn render_typst_to_svg(code: &str) -> RenderResult;
         fn layout_typst(code: &str) -> TypstLayoutResult;
         type TypstInputs;
         fn new_typst_inputs() -> Box<TypstInputs>;
@@ -66,7 +55,6 @@ pub mod ffi {
         fn set_text(self: &mut TypstInputs, name: &str, value: &str);
         fn set_json(self: &mut TypstInputs, name: &str, json: &str) -> Result<()>;
         fn layout_typst_with_inputs(code: &str, inputs: &TypstInputs) -> TypstLayoutResult;
-        fn render_typst_sequence(template_code: &str, params_json: &str) -> SvgSequenceResult;
 
         // Encoded sRGB with premultiplied alpha. SVG coordinates use 96 px/in.
         fn rasterize_svg(svg: &str, dpi: f32) -> RasterResult;
@@ -179,13 +167,6 @@ impl Progress for DummyProgress {
     fn print_finish(&mut self, _: &DownloadState) {}
 }
 
-fn json_to_dict(json: &str) -> Result<Dict, String> {
-    match serde_json::from_str::<Value>(json).map_err(|err| err.to_string())? {
-        Value::Dict(dict) => Ok(dict),
-        _ => Err("Root of parameters must be a JSON object map".to_string()),
-    }
-}
-
 struct FontCatalog {
     book: LazyHash<FontBook>,
     slots: Vec<FontSlot>,
@@ -290,11 +271,6 @@ impl World for MemoryWorld {
     }
 }
 
-pub fn render_typst_to_svg(code: &str) -> ffi::RenderResult {
-    let page = layout_typst(code);
-    ffi::RenderResult { svg: page.svg, error: page.error }
-}
-
 pub fn layout_typst(code: &str) -> ffi::TypstLayoutResult {
     layout_first_page(code, None)
 }
@@ -366,34 +342,6 @@ fn layout_first_page(code: &str, inputs: Option<Dict>) -> ffi::TypstLayoutResult
             svg: String::new(),
             width_pt: 0.0,
             height_pt: 0.0,
-            error: format!("{:?}", errs),
-        },
-    }
-}
-
-pub fn render_typst_sequence(template_code: &str, params_json: &str) -> ffi::SvgSequenceResult {
-    let inputs = match json_to_dict(params_json) {
-        Ok(d) => d,
-        Err(e) => {
-            return ffi::SvgSequenceResult {
-                svgs: vec![],
-                error: e,
-            }
-        }
-    };
-
-    let world = MemoryWorld::new(template_code, Some(inputs));
-
-    match world.compile() {
-        Ok(doc) => {
-            let svgs: Vec<String> = doc.pages.iter().map(|page| typst_svg::svg_frame(&page.frame)).collect();
-            ffi::SvgSequenceResult {
-                svgs,
-                error: String::new(),
-            }
-        }
-        Err(errs) => ffi::SvgSequenceResult {
-            svgs: vec![],
             error: format!("{:?}", errs),
         },
     }
