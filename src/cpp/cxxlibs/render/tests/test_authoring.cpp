@@ -158,7 +158,7 @@ TEST_CASE("Typst keeps its vector source and composites the animated page in "
   const auto &native = std::get<smodel::TypstDesc>(
       std::get<smodel::SurfaceDesc>(*description).geometry);
   REQUIRE(native.source.evaluate().code() == text.get());
-  REQUIRE(native.source.evaluate().layout_content()->metrics().width_in() ==
+  REQUIRE(native.source.evaluate().layout().metrics().width_in() ==
           Catch::Approx(2));
   smodel::Scene second;
   second.add(label);
@@ -196,7 +196,7 @@ TEST_CASE("Typst keeps its vector source and composites the animated page in "
   REQUIRE(pixels[0, 0][3] == 1);
 
   text = "#let =";
-  REQUIRE_THROWS_AS(draw(layered), std::runtime_error);
+  REQUIRE_THROWS_WITH(draw(layered), Catch::Matchers::StartsWith("expected pattern"));
   text = page_with_quadrant("#000000");
   draw(layered);
   REQUIRE(pixels[0, 0][0] == 0);

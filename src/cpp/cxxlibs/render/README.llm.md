@@ -306,7 +306,7 @@ environment variable does not change the meaning of a typed color. gfx loads it
 once; `gfx::apply_srgb_display_view(rgba, width, height)` maps packed ACEScg
 RGBA through the same config's sRGB display view in place, leaving alpha
 alone. sRGB uses OCIO's mirrored-negative curve and PQ uses its built-in
-ST-2084 transforms. Processors are cached and reused, with lossless optimization settings. OCIO
+ST-2084 transforms. Processors use lossless optimization settings. OCIO
 evaluates RGB in float32 even for `Color<encoding, double>`; double storage does
 not imply double-precision color conversion. Alpha bypasses OCIO, and copies
 within the same encoding retain the storage type's precision.
@@ -620,17 +620,25 @@ FOV and target aspect and ignores `frame.rect`. Orthographic fits the complete
 
 ## Native scene content and raster resolution
 
-`gfx::typst(code).layout()` compiles the first page to a `TypstLayout` containing
-SVG and physical measurements. This remains vector content until a caller asks
-for `layout.rgba(dpi)`. Measurements use Typst points (1/72 inch); `width_in()` and
-`height_in()` derive inches. The raster is a `gfx::TypstRaster`, an `Image` with
-normalized, encoded premultiplied sRGB channels, built through a `Framebuffer`.
+The Typst API lives in the `gfx:typst` partition. `gfx::typst(code).layout()`
+compiles the first page to a `TypstLayout` containing SVG and physical
+measurements. The page fits its content with no margin unless the source sets
+its own page size: later set rules win. This remains vector content until a
+caller asks for `layout.rgba(dpi)`. Measurements use Typst points (1/72 inch);
+`width_in()` and `height_in()` derive inches. The raster is a
+`gfx::TypstRaster`, an `Image` with normalized, encoded premultiplied sRGB
+channels, built through a `Framebuffer`.
+
+Both calls return values and throw on failure. Typst diagnostics (each message
+followed by its hints, without line numbers, since the fit rule is prepended),
+invalid `TypstJson` inputs and rasters past the pixel limit throw the bridge's
+`rust::Error`, a `std::exception`. Source, input or SVG text that is not UTF-8,
+and a DPI that is not finite and positive, throw `std::invalid_argument`.
 
 Raster-to-SDF helpers live in `gfx:raster_sdf`, independently of Typst:
 
 ```cpp
-auto layout = gfx::typst(code).layout().value();
-auto image = layout.rgba(192).value();
+auto image = gfx::typst(code).layout().rgba(192);
 auto transform = gfx::esdt::distance_transform(image).value();
 auto distances = transform.distances;
 auto colors = gfx::esdt::propagate_colors(image, transform).value();
@@ -643,8 +651,9 @@ alpha channel. Interpolation and reconstruction of coverage belong to the caller
 
 `distance_transform` retains distances and source pixel indices, so color
 propagation can reuse one ESDT computation. Reuse requires the same coverage;
-colors may change. `alpha_sdf(image)` computes only distances when no color
-extension is needed. Coverage stays floating-point throughout the Rust boundary.
+colors may change. `alpha_sdf(image)` returns just the distances. The ESDT
+functions return `std::expected` with a message for an empty image or coverage
+outside [0, 1].
 
 Color propagation is optional. It returns an `Image` in the input's RGB space
 with straight alpha. Covered pixels keep their own colors, including translucent
@@ -656,7 +665,7 @@ separate from distances and computes coverage only when producing each frame.
 A `TypstObj` keeps an `Expr<gfx::TypstSource>`. `add_typst` accepts a string,
 an `Expr<std::string>`, a typed source or its Expr/Param. Its `TypstDesc` also
 carries the layout rectangle (`target_bounds`) and layout options. Exporters can evaluate the source and
-call `layout_content()` to obtain the first page as SVG. Scene labels fit their
+call `layout()` to obtain the first page as SVG. Scene labels fit their
 content by default. Explicit page settings in the source take precedence.
 
 `add_typst(pattern, args...)` uses C++ format syntax. Each argument supplies
@@ -665,8 +674,9 @@ Plain values become constants. The caption copies C arrays, spans, string views
 and initializer lists at authoring time. Formatted text becomes Typst markup.
 Double literal braces as in `std::format`. Use `gfx::typst(384, pattern, args...)`
 for a compile-time checked format string at 384 DPI. For a pattern loaded at
-runtime, `gfx::typst(pattern).dpi(384).format(args...)` reports malformed
-formats as `TypstErrorStage::InvalidInput` during layout.
+runtime, `gfx::typst(pattern).dpi(384).format(args...)` throws
+`std::invalid_argument`, quoting the source, when the caption is evaluated with
+a malformed format. Errors thrown while rendering reach the caller unchanged.
 
 To pass values as data, bind the names the document reads from `sys.inputs`.
 The source stays identical across frames. Changes to an input still trigger
@@ -698,7 +708,9 @@ positions as digits change. To pin the start of a growing whole label, use
 uniform scale. [Typst inline boxes](https://typst.app/docs/reference/layout/box/)
 
 The CPU renderer rasterizes that page when its source expression changes.
-Each SVG raster is limited to 67,108,864 pixels (256 MiB of RGBA8).
+Each SVG raster is limited to 67,108,864 pixels. That is 256 MiB of RGBA8 in
+Rust, but C++ keeps two float copies, the Typst raster and the ACEScg texture,
+about 2 GiB at the limit.
 One inch of native page size corresponds to one scene unit before layout.
 The page and filled circles lie in the object's XZ plane, with +Z up.
 SVG swatches use linearized sRGB as scene colors, with white at one. Texels

@@ -61,11 +61,10 @@ TEST_CASE("A typed Typst source Param keeps its node and fits its content by def
   math::Param<gfx::TypstSource> typed{gfx::typst("Hello").dpi(144)};
   auto title = scene.add_typst(typed);
   REQUIRE(title->source.get_node() == typed.get_node());
-  const auto fitted = title->source.evaluate().layout_content();
-  REQUIRE(fitted);
-  REQUIRE(fitted->metrics().width_in() > 0);
-  REQUIRE(fitted->metrics().width_in() < 2);
-  REQUIRE_FALSE(fitted->svg().empty());
+  const auto fitted = title->source.evaluate().layout();
+  REQUIRE(fitted.metrics().width_in() > 0);
+  REQUIRE(fitted.metrics().width_in() < 2);
+  REQUIRE_FALSE(fitted.svg().empty());
 }
 
 TEST_CASE("Writable position edits the origin in parent axes and preserves the "

@@ -1,7 +1,5 @@
 module;
 #include <cstddef>
-#include <stdexcept>
-#include <string>
 #include <utility>
 
 module render;
@@ -32,11 +30,8 @@ math::Expr<Drawing> prepare_typst(const smodel::TypstDesc &document) {
   return math::apply(
       [target = document.target_bounds,
        layout = document.layout](const gfx::TypstSource &source) -> Drawing {
-        const auto page = source.layout_content();
-        if (!page)
-          throw std::runtime_error("Typst layout failed: " +
-                                   page.error().message);
-        const auto &metrics = page->metrics();
+        const auto page = source.layout();
+        const auto &metrics = page.metrics();
         const smodel::Rect bounds{
             {}, math::Vec2{{metrics.width_in(), metrics.height_in()}}};
         // An empty frame hides the page. Rect{} would be a 2-by-2 square.
@@ -45,14 +40,10 @@ math::Expr<Drawing> prepare_typst(const smodel::TypstDesc &document) {
         const auto placement =
             smodel::place(bounds, smodel::front_frame(target), layout);
         const auto dpi = source.raster_dpi();
-        const auto raster = page->rgba(dpi);
-        if (!raster)
-          throw std::runtime_error("Typst rasterization failed: " +
-                                   raster.error().message);
         // SVG rasterization rounds the image dimensions up to whole pixels. Using
         // the source DPI keeps the text at its authored size: one inch is one unit.
         return {placement, Outline::Rectangle,
-                RasterImage{scene_image(*raster), math::Vec2{{dpi, dpi}}}};
+                RasterImage{scene_image(page.rgba(dpi)), math::Vec2{{dpi, dpi}}}};
       },
       document.source);
 }
