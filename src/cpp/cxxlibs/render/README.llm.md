@@ -132,6 +132,7 @@ scene-linear premultiplied target.
 ```cpp
 #include <chrono>
 import math;
+import render;
 import smodel;
 
 using namespace std::chrono_literals;
@@ -141,24 +142,30 @@ smodel::Animator anim{time};
 anim.duration = 2s;
 
 smodel::Scene scene;
-auto circle = scene.AddCircle(0.7);
+auto circle = scene.add_circle(0.7);
 circle->position[2] = math::sin(anim.t);
-auto label = scene.AddTypst("#set text(fill: white)\n$z = sin({:.2f})$", anim.t);
+auto label = scene.add_typst("#set text(fill: white)\n$z = sin({:.2f})$", anim.t);
 label->position[2] = -1.5;
 label->layout.sizing = smodel::FitHeight{0.3};
 
 smodel::Scene second;
 second.add(circle);
 anim.seek(0.5);
-scene.renderFrame("out/poster.png");
-scene.renderFrames(anim, "out/frames", {.fps = 24});
+scene.render_still("out/poster.png");
+render::render_frames(scene, anim, "out/frames", {.fps = 24});
 ```
+
+Neither `smodel` nor `render` re-exports `math`, so code that names `math::`
+types imports it itself.
 
 `add(shared_ptr<T>)` returns the same typed handle. Adding it a second time to
 the same scene is idempotent. Each scene owns its own membership, and the
 object keeps its UUID, parent and expressions. `add<T>(args...)` constructs
-custom objects in place. The built-in factories include `AddCircle`,
-`AddSphere`, `AddPointLight` and `AddTypst`.
+custom objects in place. The built-in factories are `add_circle`,
+`add_sphere`, `add_point_light` and `add_typst`. `scene.members` lists each
+object once, as a `SceneMember{object, present}`; `add(object, present)` shows it
+only while the `Expr<bool>` holds. Adding a member again with another
+condition shows it while either holds, and a plain `add` shows it always.
 
 Position components are `Expr<double>` handles in parent axes. Set one component
 or assign a whole `Vec3` or `Expr<Vec3>` to `position`. A coordinate edit
@@ -189,17 +196,22 @@ seconds. Frame export samples `start + i / fps` up to the authored timeline end.
 Setting `duration` explicitly selects `[start, start + duration)`. With no
 scheduled clips the default duration is one second. Export prepares the scene once and restores the previous
 clock value or tracked expression when rendering finishes or throws.
-`renderFrames` returns the number of EXRs written, starting at
-`frame-000000.exr`. Stills use the current playhead. EXRs retain float
+`render::render_still(scene, file, options)` and
+`render::render_frames(scene, animator, directory, options)` are the render
+entry points; `scene.render_still(file)` and `scene.render_frames(animator, directory)`
+forward to them and link only with the render library. Each checks a
+destination before tracing into it. `render_frames` returns the number of EXRs
+written, starting at `frame-000000.exr`. Stills use the current playhead. EXRs retain float
 premultiplied ACEScg RGBA. PNG previews composite over a dark backdrop in
 scene space, then apply `gfx::apply_srgb_display_view`, the OpenColorIO sRGB
 display view of gfx's config.
 
-`scene.camera` is an `Expr<std::optional<Camera3D>>` evaluated for each frame.
-An empty value selects an orthographic front view from (0, −10, 0), with world
-+Z up. A scene that authors no light gets `smodel::default_light()`, intensity
+`scene.camera` is an `Expr<Camera3D>` evaluated for each frame. It defaults to
+`smodel::default_camera()`, an orthographic front view of an 8×4.5 frame from
+(0, −10, 0) with world +Z up, which fills the default 16:9 output exactly. A
+scene that authors no light gets `smodel::default_light()`, intensity
 150 at (−3, −6, 5). Authored lights count even while presence hides them, so a
-scene whose only light is an overlay is unlit outside that overlay's clip.
+scene whose only light is present during one clip is unlit outside it.
 Set `use_default_light = false` to render with authored lights alone.
 Defaults are 1920×1080, four samples per axis and 24 fps. Run
 `just snippet render authoring` for a complete example with a moving disk
@@ -221,11 +233,12 @@ auto circle = [](double u) {
 };
 seq.anim(vec.morph(circle));
 auto halves = vec.partition({{0, 1}, {2, 3}}, groups);
-seq.anim(groups.pushaway(1.5));
-seq.anim(groups.morphchildren(circle));
+seq.anim(groups.push_away(1.5));
+seq.anim(groups.morph_children(circle));
 ```
 
 Each element starts at `(i, 0, 0)`. Assign any `Expr<Vec3>` to `vec.position(i)`.
+Views share their elements like a span, so a const view edits them too.
 A morph calls the supplied map once per element with `u = double(i) / n`.
 Any Params in the result remain live. Pass `vec.morph(map, coordinates)` to
 choose the samples yourself, including pairs such as `(u, v)` for a surface.
@@ -237,16 +250,15 @@ at two seconds can start its next clip from `velocity * 2.0`.
 seconds, `clip.T` for absolute seconds, and `clip.progress` for a fraction from
 zero to one. Both clocks hold at the endpoints. A sequence grows with its clips.
 Starting a later sibling fixes the earlier sequence's end. A morph holds its
-target expression after the clip. `scene.add(seq.overlay(guide))` displays any
-ordinary drawable during the latest clip only. Pass a clip or sequence as the
-second argument to `overlay` to use its interval.
+target expression after the clip. `scene.add(guide, clip.active)` displays any
+ordinary drawable during that clip only; a sequence's `active` works the same way.
 
 Partition indices are relative to the parent view. Lists keep the parent's
 element order. `cyclic_slice(first, count)` wraps at its end and starts at
 `first % size`. At the cursor, `groups.active()` switches from the parent to
-its children. `groups.world_positions()` returns position expressions in the
-original element order. Pushaway moves each child `distance` along the unit
-direction from its parent's centroid to its own. A child whose centroid lies
+its children. `groups.placed_positions()` returns position expressions in the
+visualiser's frame, in the original element order. `push_away` moves each child
+`distance` along the unit direction from its parent's centroid to its own. A child whose centroid lies
 within 1e-9 of its parent's instead takes a direction spread around the XZ plane
 by its order among its sibling groups. Explicit directions, one per group, are
 used verbatim as `direction * distance`: a zero direction leaves its group in
@@ -254,7 +266,7 @@ place, and a longer one pushes further.
 
 The visualiser uses disks by default. Supply a callable from a value to a
 `SurfaceDesc` for other markers. The embeddings snippet uses numbered Typst
-markers and an independent ring overlay. These commands render its five-second preview.
+markers and a ring shown during the first morph only. These commands render its five-second preview.
 
 ```sh
 cmake --build --preset nix-release --target snippet_cxxlib_render_embeddings
@@ -371,9 +383,9 @@ Resolve it when preparing a render/export descriptor and retain its expressions;
 evaluating a frame then needs no capability lookup or cast to a particular
 provider class.
 
-`Circle`, `Square`, and `TypstObj` register the transform capability through
+`Circle`, `Group`, and `TypstObj` register the transform capability through
 `CapSet` and inherit `Transformable`. Circle and Typst also provide a native
-render description. These concrete types are final: the getter table dispatches to
+render description; a `Group` renders nothing and only places its children. These concrete types are final: the getter table dispatches to
 the type named in `CapSet`, so subclassing would not replace its providers.
 `CapSet` builds a shared getter table and presence bitset from
 its list of core capabilities. Queries through `SObj` use this table; only the
@@ -389,7 +401,7 @@ dependency on the spatial module.
 
 The template belongs on concrete object declarations. `Derived` lets each getter
 call that object's implementation, and the remaining template arguments name
-its core capabilities. `Scene::objects` stores `shared_ptr<SObj>`, so renderers
+its core capabilities. `Scene::members` holds each object as a `shared_ptr<SObj>`, so renderers
 and exporters can query a mixed collection through the same `SObj` API without
 knowing any object's concrete type or capability pack. Runtime extensions remain
 per-object registrations and do not need a new `CapSet` instantiation. An empty
@@ -400,9 +412,9 @@ per-object registrations and do not need a new `CapSet` instantiation. An empty
 math::Param<double> angle{0};
 auto parent = std::make_shared<smodel::Circle>();
 parent->translate(4, 0, 0);
-smodel::Square square;
-square.set_parent(parent).translate(2, 0, 0).rotate_z(angle).scale(0.5);
-auto placement = *square.get_capability<smodel::Transform>();
+smodel::Group group;
+group.set_parent(parent).translate(2, 0, 0).rotate_z(angle).scale(0.5);
+auto placement = *group.get_capability<smodel::Transform>();
 angle = 0.7;
 auto matrix = placement.world_transform().evaluate();
 ```
@@ -571,6 +583,7 @@ them in world space. A frame can be a content placement or a layout target. It
 does not imply clipping, and an oriented frame is not a world-axis bounding box.
 
 ```cpp
+import math;
 import smodel;
 
 // Native bounds of a 400 x 100 image or vector document.
@@ -587,9 +600,10 @@ auto placed = smodel::place(content, target,
 `place` preserves `content` and computes a new transform. Sizing is uniform:
 `UniformScale`, `FitWidth`, `FitHeight`, or `FitInside` the target. Anchors and
 offsets are in target-local coordinates, so “top” rotates with the target.
-`scale_to_width`, `scale_to_height`, `scale_to_fit` and `anchor_point` are also
-available for direct calculations. `FitInside` can fit a horizontal or vertical
-line using its nonzero dimension; fitting a point has no defined scale and throws.
+`anchor_point` is also available for direct calculations. Both rectangles must be
+finite with nonnegative extents, and every scale must be finite and positive, so
+`FitInside` throws for a line or a point; fit a line along its length with
+`FitWidth` or `FitHeight`.
 `Anchor` is a `math::Vec2` alias with coordinates measured as fractions of the
 bounds. `Layout` explicitly defaults both anchors to `anchors::Center`.
 
@@ -601,7 +615,8 @@ Pixel centers map to frame coordinates with
 `u = (column + 0.5) / width`, `v = 1 - (row + 0.5) / height`.
 
 The camera clips in local viewing depth. Perspective uses the vertical
-FOV and target aspect. Orthographic fits the complete frame with square pixels.
+FOV and target aspect and ignores `frame.rect`. Orthographic fits the complete
+`frame.rect` with square pixels, and its center shifts the view.
 
 ## Native scene content and raster resolution
 
@@ -638,13 +653,13 @@ is unchanged. Color association uses the common C++ color conversions, so HDR
 RGB never passes through byte quantization. The morphing sample keeps colors
 separate from distances and computes coverage only when producing each frame.
 
-A `TypstObj` keeps an `Expr<gfx::TypstSource>`. `AddTypst` accepts a string,
+A `TypstObj` keeps an `Expr<gfx::TypstSource>`. `add_typst` accepts a string,
 an `Expr<std::string>`, a typed source or its Expr/Param. Its `TypstDesc` also
 carries the layout rectangle (`target_bounds`) and layout options. Exporters can evaluate the source and
 call `layout_content()` to obtain the first page as SVG. Scene labels fit their
 content by default. Explicit page settings in the source take precedence.
 
-`AddTypst(pattern, args...)` uses C++ format syntax. Each argument supplies
+`add_typst(pattern, args...)` uses C++ format syntax. Each argument supplies
 one graph operand, so the caption updates when a supplied Param or Expr changes.
 Plain values become constants. The caption copies C arrays, spans, string views
 and initializer lists at authoring time. Formatted text becomes Typst markup.
@@ -658,7 +673,7 @@ The source stays identical across frames. Changes to an input still trigger
 layout and rasterization. [Typst system inputs](https://typst.app/docs/reference/foundations/sys/)
 
 ```cpp
-auto formula = scene.AddTypst(
+auto formula = scene.add_typst(
     gfx::typst("$z = sin(#sys.inputs.phase)$").with_inputs(
         gfx::typst_input("phase", anim.t)));
 ```

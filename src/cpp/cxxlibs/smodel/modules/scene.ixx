@@ -6,17 +6,14 @@ module;
 #include <filesystem>
 #include <format>
 #include <memory>
-#include <optional>
 #include <stdexcept>
-#include <stduuid/uuid.h>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 export module smodel:scene;
-export import :animation;
-export import math;
 import gfx;
+import math;
+import :animation;
 import :obj;
 import :sobj;
 import :sobj.primitives;
@@ -32,7 +29,7 @@ struct RenderOptions {
 };
 
 inline Camera3D default_camera() {
-  return {front_frame({{}, math::Vec2{{6, 4.5}}}, math::Vec3{{0, -10, 0}}),
+  return {front_frame({{}, math::Vec2{{8, 4.5}}}, math::Vec3{{0, -10, 0}}),
           OrthographicProjection{}};
 }
 
@@ -42,38 +39,47 @@ inline std::pair<Transform, PointLightDesc> default_light() {
   return {Transform::translation(-3.0, -6.0, 5.0), {SceneColor{150, 150, 150}}};
 }
 
-class Scene {
-public:
-  std::vector<std::shared_ptr<SObj>> objects;
-  math::Expr<std::optional<Camera3D>> camera{std::optional<Camera3D>{}};
-  bool use_default_light = true;
-  std::unordered_map<uuids::uuid, math::Expr<bool>> presence;
+// Presence gates drawing only: a hidden light still counts as authored, so it keeps
+// the default light off.
+struct SceneMember {
+  std::shared_ptr<SObj> object;
+  math::Expr<bool> present;
 
-  Camera3D resolved_camera() const {
-    if (auto current = camera.evaluate())
-      return *current;
-    return default_camera();
+  template <std::derived_from<SObj> T>
+  SceneMember(std::shared_ptr<T> object, math::Expr<bool> present = true)
+      : object(std::move(object)), present(std::move(present)) {
+    if (!this->object)
+      throw std::invalid_argument("Cannot add a null scene object");
   }
+};
+
+class Scene {
+  SceneMember *find(const std::shared_ptr<SObj> &object) {
+    const auto it = std::ranges::find(members, object, &SceneMember::object);
+    return it == members.end() ? nullptr : &*it;
+  }
+
+public:
+  std::vector<SceneMember> members;
+  math::Expr<Camera3D> camera{default_camera()};
+  bool use_default_light = true;
 
   // Membership is per scene. The object keeps its identity and parent.
   template <std::derived_from<SObj> T>
   std::shared_ptr<T> add(std::shared_ptr<T> object) {
-    if (!object)
-      throw std::invalid_argument("Cannot add a null scene object");
-    if (std::find(objects.begin(), objects.end(), object) == objects.end())
-      objects.push_back(object);
-    presence.erase(object->get_id());
+    if (auto *member = find(object))
+      member->present = true;
+    else
+      members.emplace_back(object);
     return object;
   }
-  std::shared_ptr<SObj> add(SceneOverlay overlay) {
-    const auto &object = overlay.object;
-    if (!object)
-      throw std::invalid_argument("Cannot overlay a null scene object");
-    if (std::find(objects.begin(), objects.end(), object) == objects.end()) {
-      presence.insert_or_assign(object->get_id(), std::move(overlay.present));
-      objects.push_back(object);
-    } else if (auto it = presence.find(object->get_id()); it != presence.end())
-      it->second = math::select(it->second, true, overlay.present);
+  // A member added again is present whenever any of its additions is.
+  template <std::derived_from<SObj> T>
+  std::shared_ptr<T> add(std::shared_ptr<T> object, math::Expr<bool> present) {
+    if (auto *member = find(object))
+      member->present = math::select(member->present, true, std::move(present));
+    else
+      members.emplace_back(object, std::move(present));
     return object;
   }
   template <std::derived_from<SObj> T>
@@ -86,33 +92,34 @@ public:
     return add(std::make_shared<T>(std::forward<Args>(args)...));
   }
 
-  auto AddCircle(math::Expr<double> radius = 1.0) {
+  auto add_circle(math::Expr<double> radius = 1.0) {
     return add<Circle>(std::move(radius));
   }
-  auto AddSphere(math::Expr<double> radius = 1.0) {
+  auto add_sphere(math::Expr<double> radius = 1.0) {
     return add<Surface>(SphereDesc{std::move(radius)});
   }
-  auto AddPointLight(PointLightDesc light = {}) {
+  auto add_point_light(PointLightDesc light = {}) {
     return add<PointLight>(std::move(light));
   }
   template <typename... Args>
     requires std::constructible_from<TypstObj, Args...>
-  auto AddTypst(Args &&...args) {
+  auto add_typst(Args &&...args) {
     return add<TypstObj>(std::forward<Args>(args)...);
   }
 
   template <typename... Args>
     requires(sizeof...(Args) > 0)
-  auto AddTypst(std::format_string<math::expr_value_t<Args>...> pattern,
-                const Args &...args) {
+  auto add_typst(std::format_string<math::expr_value_t<Args>...> pattern,
+                 const Args &...args) {
     return add<TypstObj>(gfx::typst(pattern, args...));
   }
 
-  void renderFrame(const std::filesystem::path &file,
-                   const RenderOptions &options = {}) const;
+  // The render library defines these: link it to call them.
+  void render_still(const std::filesystem::path &file,
+                    const RenderOptions &options = {}) const;
   // Write frame-000000.exr onwards and return the number of frames written.
-  std::size_t renderFrames(Animator &animator,
-                           const std::filesystem::path &directory,
-                           const RenderOptions &options = {}) const;
+  std::size_t render_frames(Animator &animator,
+                            const std::filesystem::path &directory,
+                            const RenderOptions &options = {}) const;
 };
 } // namespace smodel

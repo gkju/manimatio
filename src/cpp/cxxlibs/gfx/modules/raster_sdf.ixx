@@ -14,6 +14,7 @@ module;
 
 export module gfx:raster_sdf;
 import math;
+import :color;
 import :image;
 
 namespace gfx::detail {

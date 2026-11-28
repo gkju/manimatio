@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <cmath>
+#include <memory>
+#include <stdexcept>
 
 import math;
 
@@ -172,4 +174,24 @@ TEST_CASE("Custom functions using math::apply", "[math][apply]") {
         
         REQUIRE(scaled.evaluate() == Catch::Approx(2.5f));
     }
+}
+
+namespace {
+// A typed node handle with no evaluate(): graph builders accept it structurally.
+struct NodeHandle {
+    std::shared_ptr<ComputationNode<double>> node;
+    using value_type = double;
+    auto get_node() const { return node; }
+};
+} // namespace
+
+TEST_CASE("Graph builders accept any typed node handle and reject a null one", "[math][expr]") {
+    STATIC_REQUIRE(IsExpr<NodeHandle>);
+    Param<double> x(2.0);
+    const auto sum = NodeHandle{x.get_node()} + 1.0;
+    REQUIRE(sum.evaluate() == 3.0);
+    x = 4.0;
+    REQUIRE(sum.evaluate() == 5.0);
+    REQUIRE_THROWS_AS(NodeHandle{} + 1.0, std::invalid_argument);
+    REQUIRE_THROWS_AS(x * NodeHandle{}, std::invalid_argument);
 }

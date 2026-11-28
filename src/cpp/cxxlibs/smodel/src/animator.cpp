@@ -18,7 +18,6 @@ struct Sequence::Timing {
   math::Param<double> end{start}; // Clock expressions follow the end as clips are appended.
   std::shared_ptr<Timing> parent;
   std::weak_ptr<Timing> open_child;
-  std::optional<AnimationSpan> last_clip;
   bool sealed = false;
   bool authoring_clip = false;
 
@@ -81,17 +80,9 @@ AnimationClip Sequence::anim(const Animation &action, std::chrono::duration<doub
   }
   timeline.authoring_clip = false;
   timing_->seal_child();
-  for (auto timing = timing_; timing; timing = timing->parent) {
+  for (auto timing = timing_; timing; timing = timing->parent)
     timing->end.set(end);
-    timing->last_clip.emplace(span);
-  }
   return clip;
-}
-
-SceneOverlay Sequence::overlay(std::shared_ptr<SObj> object) const {
-  if (!timing_->last_clip)
-    throw std::logic_error("An overlay needs an animation span");
-  return overlay(std::move(object), *timing_->last_clip);
 }
 
 void Animator::seek(double seconds) {

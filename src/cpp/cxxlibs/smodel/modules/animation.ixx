@@ -8,7 +8,6 @@ module;
 
 export module smodel:animation;
 import math;
-import :sobj;
 
 export namespace smodel {
 struct AnimationSpan {
@@ -35,11 +34,6 @@ struct AnimationClip : AnimationSpan {
 
 using Animation = std::function<void(const AnimationClip &)>;
 
-struct SceneOverlay {
-  std::shared_ptr<SObj> object;
-  math::Expr<bool> present;
-};
-
 class Sequence : public AnimationSpan {
   struct Timing;
   std::shared_ptr<Timing> timing_;
@@ -53,10 +47,6 @@ public:
   math::Expr<bool> before_cursor() const;
   Sequence subsequence();
   AnimationClip anim(const Animation &action, std::chrono::duration<double> duration = std::chrono::seconds{1});
-  SceneOverlay overlay(std::shared_ptr<SObj> object) const;
-  SceneOverlay overlay(std::shared_ptr<SObj> object, const AnimationSpan &span) const {
-    return {std::move(object), span.active};
-  }
 };
 
 class Animator {

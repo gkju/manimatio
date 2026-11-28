@@ -109,8 +109,8 @@ TEST_CASE("Recursive partitions keep each element visible once and preserve grou
     auto angle = 2 * std::numbers::pi * u;
     return Vec3{{std::cos(angle), 0, std::sin(angle)}};
   };
-  groups.animate(groups.pushaway(2.));
-  seq.anim(groups.morphchildren(circle));
+  seq.anim(groups.push_away(2.));
+  seq.anim(groups.morph_children(circle));
   std::vector<smodel::EmbeddedVector<int>> pairs;
   for (const auto &half : halves) {
     auto children = half.partition({smodel::cyclic_slice(3, 2), {1, 2}}, groups);
@@ -119,14 +119,14 @@ TEST_CASE("Recursive partitions keep each element visible once and preserve grou
   REQUIRE(pairs[0].element_id(0) == vec.element_id(3));
   REQUIRE(pairs[0].element_id(1) == vec.element_id(0));
   const Vec3 up{{0, 0, 1}}, down{{0, 0, -1}};
-  seq.anim(groups.pushaway(1., {up, down, up, down}));
-  seq.anim(groups.morphchildren(circle));
+  seq.anim(groups.push_away(1., {up, down, up, down}));
+  seq.anim(groups.morph_children(circle));
   REQUIRE(seq.cursor() == 5.);
-  const auto world = groups.world_positions();
+  const auto placed = groups.placed_positions();
   const auto membership = groups.active();
   std::map<uuids::uuid, math::Expr<Vec3>> markers;
   for (std::size_t i = 0; i < vec.size(); ++i)
-    markers.emplace(vec.element_id(i), world[i]);
+    markers.emplace(vec.element_id(i), placed[i]);
   for (double t : {5., 2., -1., 3., 1., 4., 0.5, 1.5, 2.5}) {
     anim.seek(t);
     const auto active = membership.evaluate();
@@ -143,15 +143,15 @@ TEST_CASE("Recursive partitions keep each element visible once and preserve grou
     REQUIRE(visible.size() == vec.size());
   }
   anim.seek(1.5);
-  REQUIRE(world[0].evaluate()[0] == -1);
-  REQUIRE(world[4].evaluate()[0] == 5);
+  REQUIRE(placed[0].evaluate()[0] == -1);
+  REQUIRE(placed[4].evaluate()[0] == 5);
   anim.seek(3.);
-  REQUIRE(world[0].evaluate()[0] == -1);
-  REQUIRE(world[4].evaluate()[0] == 3);
+  REQUIRE(placed[0].evaluate()[0] == -1);
+  REQUIRE(placed[4].evaluate()[0] == 3);
   anim.seek(5.);
-  REQUIRE(world[0].evaluate()[0] == -3);
-  REQUIRE(world[0].evaluate()[2] == Catch::Approx(1.));
-  REQUIRE(world[4].evaluate()[0] == 1);
+  REQUIRE(placed[0].evaluate()[0] == -3);
+  REQUIRE(placed[0].evaluate()[2] == Catch::Approx(1.));
+  REQUIRE(placed[4].evaluate()[0] == 1);
 }
 
 TEST_CASE("The visualiser places one marker per root element under that element's id", "[smodel][embedding]") {
@@ -161,11 +161,11 @@ TEST_CASE("The visualiser places one marker per root element under that element'
   const auto description = visualiser.get_capability<smodel::RenderDescription>();
   REQUIRE(description);
   const auto &markers = std::get<std::vector<smodel::PlacedSurfaceDesc>>(*description);
-  const auto world = groups.world_positions();
+  const auto placed = groups.placed_positions();
   REQUIRE(markers.size() == vec.size());
   for (std::size_t i = 0; i < vec.size(); ++i) {
     REQUIRE(markers[i].id == vec.element_id(i));
-    REQUIRE(markers[i].placement.evaluate().translation_part()[0] == world[i].evaluate()[0]);
+    REQUIRE(markers[i].placement.evaluate().translation_part()[0] == placed[i].evaluate()[0]);
   }
 }
 
@@ -185,22 +185,22 @@ TEST_CASE("Invalid memberships leave the active groups and cursor intact", "[smo
   vec.position(1) = Vec3{};
   auto children = vec.partition({{0}, {1}}, groups);
   REQUIRE_THROWS_AS(vec.partition({{0, 1}}, groups), std::invalid_argument);
-  REQUIRE_THROWS_AS(groups.animate(groups.pushaway(1., {Vec3{}})), std::invalid_argument);
+  REQUIRE_THROWS_AS(anim.timeline.anim(groups.push_away(1., {Vec3{}})), std::invalid_argument);
   REQUIRE(anim.timeline.cursor() == 0);
   math::Param distance{1.};
-  groups.animate(groups.pushaway(distance));
+  anim.timeline.anim(groups.push_away(distance));
   anim.seek(1.);
   distance = 3.;
   REQUIRE(children[0].world_position(0).evaluate()[0] == 3.);
   REQUIRE(children[1].world_position(0).evaluate()[0] == -3.);
-  groups.animate(groups.morphchildren([](math::Vec2 uv) { return Vec3{{0, uv[0], uv[1]}}; },
-                                      std::array{math::Vec2{{4, 5}}}));
+  anim.timeline.anim(groups.morph_children([](math::Vec2 uv) { return Vec3{{0, uv[0], uv[1]}}; },
+                                           std::array{math::Vec2{{4, 5}}}));
   anim.seek(2.);
   REQUIRE(children[0].world_position(0).evaluate()[1] == 4.);
   REQUIRE(children[1].world_position(0).evaluate()[2] == Catch::Approx(5.));
 }
 
-TEST_CASE("Pushaway spreads coincident siblings and moves explicit directions verbatim", "[smodel][embedding]") {
+TEST_CASE("push_away spreads coincident siblings and moves explicit directions verbatim", "[smodel][embedding]") {
   smodel::Animator anim;
   smodel::EmbeddedVector ring{0, 1, 2, 3, 4, 5, 6, 7};
   for (std::size_t i = 0; i < ring.size(); ++i) {
@@ -211,7 +211,7 @@ TEST_CASE("Pushaway spreads coincident siblings and moves explicit directions ve
   groups.use(anim);
   // Every diametric pair shares the ring's centroid up to rounding.
   const auto pairs = ring.partition({{0, 4}, {2, 6}, {1, 5}, {3, 7}}, groups);
-  groups.animate(groups.pushaway(1.));
+  anim.timeline.anim(groups.push_away(1.));
   anim.seek(1.);
   std::vector<Vec3> pushed;
   for (const auto &pair : pairs) {
@@ -227,7 +227,7 @@ TEST_CASE("Pushaway spreads coincident siblings and moves explicit directions ve
   smodel::EmbeddingSet split{two};
   split.use(later);
   const auto halves = two.partition({{0}, {1}}, split);
-  split.animate(split.pushaway(1.5, {Vec3{{0, 0, 2}}, Vec3{}}));
+  later.timeline.anim(split.push_away(1.5, {Vec3{{0, 0, 2}}, Vec3{}}));
   later.seek(1.);
   REQUIRE(halves[0].displacement().evaluate()[2] == 3);
   const auto still = halves[1].displacement().evaluate();

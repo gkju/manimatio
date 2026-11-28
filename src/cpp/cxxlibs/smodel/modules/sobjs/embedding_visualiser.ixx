@@ -23,7 +23,7 @@ public:
     requires std::is_invocable_r_v<SurfaceDesc, const Marker &, const T &>
   EmbeddingVisualiser(EmbeddingSet<T> groups, Marker marker)
       : surfaces_([groups = std::move(groups), marker = std::move(marker)] {
-          const auto positions = groups.world_positions();
+          const auto positions = groups.placed_positions();
           const auto &root = groups.root();
           std::vector<PlacedSurfaceDesc> surfaces;
           surfaces.reserve(root.size());

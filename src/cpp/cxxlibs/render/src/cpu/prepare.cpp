@@ -24,16 +24,15 @@ bool positive_extent(double extent) {
 
 // Group items share the object's presence, so a sphere folds its radius into its own copy.
 // select is lazy, so a surface hidden by its presence never evaluates its radius.
-math::Expr<bool> shown(const smodel::render_desc_t &shape, const math::Expr<bool> &present) {
+math::Expr<bool> shown(const smodel::SurfaceGeometry &shape, const math::Expr<bool> &present) {
   if (const auto *sphere = std::get_if<smodel::SphereDesc>(&shape))
     return math::select(present, math::apply(positive_extent, sphere->radius), false);
   return present;
 }
 
 void require_bounds(const smodel::Rect &rect) {
-  for (std::size_t axis = 0; axis < 2; ++axis)
-    if (!std::isfinite(rect.center[axis]) || !std::isfinite(rect.size[axis]) || rect.size[axis] < 0)
-      throw std::invalid_argument("Plane bounds must be finite and nonnegative");
+  if (!smodel::is_finite(rect) || rect.size[0] < 0 || rect.size[1] < 0)
+    throw std::invalid_argument("Plane bounds must be finite and nonnegative");
 }
 
 // Each smodel geometry kind lowers to a field or a drawing here; shown() adds a sphere's
@@ -70,17 +69,12 @@ PreparedScene::~PreparedScene() = default;
 
 PreparedScene prepare(const smodel::Scene &scene) {
   cpu::LoweredScene lowered;
-  for (const auto &object : scene.objects) {
-    if (!object)
-      throw std::invalid_argument("Scene contains a null object");
+  for (const auto &[object, present] : scene.members) {
     auto description = object->get_capability<smodel::RenderDescription>();
     if (!description)
       continue;
     auto placement =
         smodel::nearest_world_transform(object).value_or(smodel::Transform{});
-    math::Expr<bool> present{true};
-    if (auto it = scene.presence.find(object->get_id()); it != scene.presence.end())
-      present = it->second;
     auto add_surface = [&](math::Expr<smodel::Transform> world, smodel::SurfaceDesc &surface) {
       if (surface.materials.empty())
         throw std::invalid_argument("A surface needs a material in slot zero");
@@ -132,13 +126,9 @@ static math::Vec3 opaque_rgb(const smodel::SceneColor &color) {
 }
 
 static bool has_area(const smodel::Rect &rect) {
-  bool area = true;
-  for (std::size_t axis = 0; axis < 2; ++axis) {
-    if (!std::isfinite(rect.center[axis]))
-      throw std::invalid_argument("Plane bounds must be finite");
-    area &= positive_extent(rect.size[axis]);
-  }
-  return area;
+  if (!smodel::is_finite(rect))
+    throw std::invalid_argument("Plane bounds must be finite");
+  return positive_extent(rect.size[0]) && positive_extent(rect.size[1]);
 }
 
 // Dividing by the largest component first keeps tiny or huge vectors from

@@ -3,6 +3,7 @@ module;
 #include <OpenImageIO/strutil.h>
 #include <cstddef>
 #include <filesystem>
+#include <format>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -10,6 +11,7 @@ module;
 module render;
 import gfx;
 import math;
+import smodel;
 
 namespace fs = std::filesystem;
 namespace render {
@@ -82,12 +84,20 @@ void composite_over_backdrop(std::vector<float> &rgba) {
     rgba[pixel + 3] = 1;
   }
 }
-} // namespace
 
+// Fail before tracing a frame that could not be written.
 void prepare_frame_path(const fs::path &file) {
   frame_format(file);
   prepare_destination(file);
 }
+
+void trace_to(const fs::path &file, PreparedScene &prepared, const smodel::Scene &scene,
+              RenderTarget &target, const PixelPattern &pattern) {
+  prepare_frame_path(file);
+  render_frame(prepared, scene.camera.evaluate(), target, pattern);
+  write_frame(file, target);
+}
+} // namespace
 
 void write_frame(const fs::path &file, const RenderTarget &frame) {
   const auto format = frame_format(file);
@@ -107,5 +117,26 @@ void write_frame(const fs::path &file, const RenderTarget &frame) {
   composite_over_backdrop(rgba);
   gfx::apply_srgb_display_view(rgba, frame.width(), frame.height());
   write_image(file, srgb_png(width, height), rgba);
+}
+
+// The entry points check their options before prepare, which can compile documents.
+void render_still(const smodel::Scene &scene, const fs::path &file,
+                  const smodel::RenderOptions &options) {
+  // trace_to repeats this cheap check; doing it first keeps a bad path from paying for prepare.
+  prepare_frame_path(file);
+  auto target = make_render_target(options);
+  const auto pattern = stratified_pattern(options.samples_per_axis);
+  auto prepared = prepare(scene);
+  trace_to(file, prepared, scene, target, pattern);
+}
+
+std::size_t render_frames(const smodel::Scene &scene, smodel::Animator &animator,
+                          const fs::path &directory, const smodel::RenderOptions &options) {
+  auto target = make_render_target(options);
+  const auto pattern = stratified_pattern(options.samples_per_axis);
+  auto prepared = prepare(scene);
+  return animator.for_each_frame(options.fps, [&](std::size_t index) {
+    trace_to(directory / std::format("frame-{:06}.exr", index), prepared, scene, target, pattern);
+  });
 }
 } // namespace render

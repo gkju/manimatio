@@ -64,9 +64,7 @@ CameraRays camera_rays(const smodel::Camera3D &camera, std::size_t width, std::s
     pixel_size = 2 * std::tan(perspective->vertical_fov / 2) / double(height);
   } else {
     const auto &rect = camera.frame.rect;
-    if (!(rect.size[0] > 0 && rect.size[1] > 0) ||
-        !std::isfinite(rect.size[0]) || !std::isfinite(rect.size[1]) ||
-        !std::isfinite(rect.center[0]) || !std::isfinite(rect.center[1]))
+    if (!smodel::is_finite(rect) || !(rect.size[0] > 0 && rect.size[1] > 0))
       throw std::invalid_argument("Orthographic frame needs positive extents");
     // Use the larger scale so square pixels cover the whole camera frame.
     pixel_size = std::max(rect.size[0] / double(width), rect.size[1] / double(height));

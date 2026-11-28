@@ -6,7 +6,7 @@ module;
 
 export module gfx:image;
 import math;
-export import :color;
+import :color;
 
 export namespace gfx {
 

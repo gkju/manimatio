@@ -67,9 +67,15 @@ private:
                            RenderTarget &target, const PixelPattern &pattern);
 };
 
-// Check the destination and create its parent directories before tracing.
-void prepare_frame_path(const std::filesystem::path &file);
-
 // EXR stores scene-linear RGBA. PNG shows the frame over a dark background in sRGB.
 void write_frame(const std::filesystem::path &file, const RenderTarget &frame);
+
+// Each entry point prepares the scene once and checks a destination before tracing into it.
+// The still uses the current playhead.
+void render_still(const smodel::Scene &scene, const std::filesystem::path &file,
+                  const smodel::RenderOptions &options = {});
+// Write frame-000000.exr onwards and return the number of frames written.
+std::size_t render_frames(const smodel::Scene &scene, smodel::Animator &animator,
+                          const std::filesystem::path &directory,
+                          const smodel::RenderOptions &options = {});
 } // namespace render

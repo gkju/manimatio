@@ -1,6 +1,5 @@
 module;
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <initializer_list>
@@ -103,8 +102,8 @@ public:
   std::size_t size() const { return group_->indices.size(); }
   const T &operator[](std::size_t i) const { return element(i).value; }
   const uuids::uuid &element_id(std::size_t i) const { return element(i).id; }
-  Position &position(std::size_t i) { return element(i).local; }
-  const Position &position(std::size_t i) const { return element(i).local; }
+  // A view has span semantics: even a const view edits the shared elements.
+  Position &position(std::size_t i) const { return element(i).local; }
 
   // Each ancestor contributes one shared displacement to every member of the group.
   Position displacement() const {
@@ -118,7 +117,7 @@ public:
   [[nodiscard]] Animation morph_to(std::vector<Position> targets, std::vector<Position> from = {}) const {
     if (targets.size() != size() || (!from.empty() && from.size() != size()))
       throw std::invalid_argument("A morph needs one position per element");
-    return [view = *this, targets = std::move(targets), from = std::move(from)](const auto &clip) mutable {
+    return [view = *this, targets = std::move(targets), from = std::move(from)](const auto &clip) {
       auto next = view.sample([&](std::size_t i) {
         const auto &old = view.position(i);
         return clip.morph(old, from.empty() ? old : from[i], targets[i]);
@@ -279,20 +278,16 @@ public:
   void use(const Animator &animator) { use(animator.timeline); }
   const View &root() const { return groups_->root; }
   math::Expr<std::set<View>> active() const { return groups_->active; }
-  std::vector<Position> world_positions() const {
+  // Positions in the visualiser's frame, in the root's element order.
+  std::vector<Position> placed_positions() const {
     const auto positions = placed_elements();
     return root().sample([&](std::size_t i) { return *positions[root().group_->indices[i]]; });
   }
-  AnimationClip animate(const Animation &action,
-                        std::chrono::duration<double> duration = std::chrono::seconds{1}) {
-    return sequence().anim(action, duration);
-  }
-
-  template <typename Map> [[nodiscard]] Animation morphchildren(Map map) const {
+  template <typename Map> [[nodiscard]] Animation morph_children(Map map) const {
     return animate_children([map = std::move(map)](const View &child) { return child.morph(map); });
   }
   template <typename Map, std::ranges::input_range Coordinates>
-  [[nodiscard]] Animation morphchildren(Map map, Coordinates &&coordinates) const {
+  [[nodiscard]] Animation morph_children(Map map, Coordinates &&coordinates) const {
     auto samples = std::ranges::to<std::vector>(coordinates);
     return animate_children([map = std::move(map), samples = std::move(samples)](const View &child) {
       return child.morph(map, samples);
@@ -300,12 +295,12 @@ public:
   }
 
   // Explicit directions are used verbatim, so their lengths scale the distance per group.
-  [[nodiscard]] Animation pushaway(math::Expr<double> distance = 1.0,
-                                   std::vector<Position> directions = {}) const {
+  [[nodiscard]] Animation push_away(math::Expr<double> distance = 1.0,
+                                    std::vector<Position> directions = {}) const {
     return [set = *this, distance, directions = std::move(directions)](const AnimationClip &clip) {
       const auto &leaves = set.groups_->leaves;
       if (!directions.empty() && directions.size() != leaves.size())
-        throw std::invalid_argument("Pushaway needs one direction per group");
+        throw std::invalid_argument("push_away needs one direction per group");
       // Compute every push before moving a group: all centroids refer to the positions before this push.
       std::vector<std::optional<Position>> pushes;
       if (directions.empty())

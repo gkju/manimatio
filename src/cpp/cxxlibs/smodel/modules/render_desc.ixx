@@ -10,8 +10,8 @@ module;
 
 export module smodel:render_desc;
 
-export import math;
 import gfx;
+import math;
 import :sobj;
 import :spatial;
 import :layout;
@@ -69,7 +69,7 @@ struct TypstDesc {
   Layout layout;
 };
 
-using render_desc_t =
+using SurfaceGeometry =
     std::variant<SdfRenderDesc, SphereDesc, RectangleDesc, DiskDesc, TypstDesc>;
 using SceneColor = gfx::Color<gfx::encodings::ACEScg>;
 
@@ -82,7 +82,7 @@ struct Emission {
 using Material = std::variant<Diffuse, Emission>;
 
 struct SurfaceDesc {
-  render_desc_t geometry;
+  SurfaceGeometry geometry;
   std::vector<Material> materials{Diffuse{}};
 };
 

@@ -30,7 +30,7 @@ struct RenderOnlyObject
   smodel::RenderDescription capability(std::type_identity<smodel::RenderDescription>) const { return description; }
 };
 
-auto surface(smodel::render_desc_t geometry, smodel::Material material) {
+auto surface(smodel::SurfaceGeometry geometry, smodel::Material material) {
   return std::make_shared<smodel::Surface>(
       std::move(geometry), std::vector<smodel::Material>{std::move(material)});
 }
@@ -55,7 +55,7 @@ TEST_CASE(
   math::Param<double> radius{0.25}, x{0.55};
   auto sphere = surface(smodel::SphereDesc{radius},
                         smodel::Emission{SceneColor{2, 0, 0}});
-  auto parent = std::make_shared<smodel::Square>();
+  auto parent = std::make_shared<smodel::Group>();
   parent->translate(x, 0, 0);
   sphere->set_parent(parent);
   smodel::Scene scene{{parent, sphere}};
@@ -157,7 +157,7 @@ TEST_CASE("A rotated rectangle retains its local detail far from the origin",
 
 TEST_CASE("Render-only children follow the nearest animated transform",
           "[render][parenting]") {
-  auto parent = std::make_shared<smodel::Square>();
+  auto parent = std::make_shared<smodel::Group>();
   math::Param<double> x{2};
   parent->translate(x, 0, 0);
   auto light = std::make_shared<RenderOnlyObject>(smodel::PointLightDesc{});
@@ -270,16 +270,16 @@ TEST_CASE("A field hit in front of a plane wins in either scene order",
 TEST_CASE("Zero-radius spheres leave other surfaces visible", "[render][sdf]") {
   smodel::Scene scene;
   math::Param<double> radius{0};
-  scene.AddSphere(radius);
+  scene.add_sphere(radius);
   auto prepared = render::prepare(scene);
-  const auto camera = scene.resolved_camera();
+  const auto camera = scene.camera.evaluate();
   REQUIRE(center_pixel(prepared, camera)[3] == 0);
   radius = -1e-8;
   REQUIRE(center_pixel(prepared, camera)[3] == 0);
   radius = 0.1;
   REQUIRE(center_pixel(prepared, camera)[3] == 1);
 
-  scene.AddCircle()->translate(0, 1, 0);
+  scene.add_circle()->translate(0, 1, 0);
   radius = 0;
   prepared = render::prepare(scene);
   REQUIRE(center_pixel(prepared, camera)[0] > 0);
@@ -296,10 +296,10 @@ TEST_CASE("Animated radii hide a disk or sphere at or below zero and reject nonf
           "[render][scene]") {
   math::Param<double> radius{-1e-9};
   smodel::Scene disk;
-  disk.AddCircle(radius);
+  disk.add_circle(radius);
   smodel::Scene sphere;
-  sphere.AddSphere(radius);
-  const auto camera = disk.resolved_camera();
+  sphere.add_sphere(radius);
+  const auto camera = disk.camera.evaluate();
   for (auto *scene : {&disk, &sphere}) {
     auto prepared = render::prepare(*scene);
     radius = -1e-9;
@@ -326,9 +326,9 @@ TEST_CASE("Animated radii hide a disk or sphere at or below zero and reject nonf
 
 TEST_CASE("A drawing flattened along its normal keeps its picture", "[render][scene]") {
   smodel::Scene scene;
-  scene.AddCircle()->scale(1, 0, 1);
+  scene.add_circle()->scale(1, 0, 1);
   auto disk = render::prepare(scene);
-  REQUIRE(center_pixel(disk, scene.resolved_camera())[3] == 1);
+  REQUIRE(center_pixel(disk, scene.camera.evaluate())[3] == 1);
 
   math::Param<double> width{1}, depth{1};
   auto floor = surface(smodel::RectangleDesc{}, smodel::Diffuse{SceneColor{1, 1, 1}});
@@ -627,7 +627,7 @@ TEST_CASE("The CPU renderer reports invalid geometry and sampling settings",
 TEST_CASE("A surface can grow from zero scale", "[render][scene][animator]") {
   math::Param scale{0.0};
   smodel::Scene scene;
-  auto object = scene.AddSphere();
+  auto object = scene.add_sphere();
   SECTION("uniform scale") { object->scale(scale); }
   SECTION("one collapsed axis") { object->scale(1, scale, 1); }
   SECTION("two collapsed axes") { object->scale(scale, 1, scale); }
@@ -635,7 +635,7 @@ TEST_CASE("A surface can grow from zero scale", "[render][scene][animator]") {
     object->rotate_x(0.37).rotate_z(1.2).scale(1, scale, 1).rotate_y(0.41).rotate_z(0.78);
   }
   auto prepared = render::prepare(scene);
-  REQUIRE(center_pixel(prepared, scene.resolved_camera())[3] == 0);
+  REQUIRE(center_pixel(prepared, scene.camera.evaluate())[3] == 0);
   scale = 0.5;
-  REQUIRE(center_pixel(prepared, scene.resolved_camera())[3] == 1);
+  REQUIRE(center_pixel(prepared, scene.camera.evaluate())[3] == 1);
 }

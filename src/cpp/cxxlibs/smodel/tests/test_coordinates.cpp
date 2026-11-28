@@ -34,13 +34,13 @@ TEST_CASE("Coordinate expressions retain their space and parameter inputs",
           "[smodel][coordinates][expr]") {
   math::Param<LocalCoordinates> local{LocalCoordinates{1, 2, 3}};
   math::Param<double> x{4};
-  Square square;
-  square.translate(x, 0, 0);
-  const auto global = square.to_global(local);
+  Group group;
+  group.translate(x, 0, 0);
+  const auto global = group.to_global(local);
   STATIC_REQUIRE(
       std::is_same_v<decltype(global), const math::Expr<GlobalCoordinates>>);
   REQUIRE(global.evaluate()[0] == 5);
-  const auto roundtrip = square.to_local(global);
+  const auto roundtrip = group.to_local(global);
   STATIC_REQUIRE(
       std::is_same_v<decltype(roundtrip), const math::Expr<LocalCoordinates>>);
   REQUIRE(roundtrip.evaluate()[0] == 1);

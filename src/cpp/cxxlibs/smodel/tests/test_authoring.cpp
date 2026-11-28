@@ -18,26 +18,48 @@ using namespace std::chrono_literals;
 TEST_CASE("Scenes share objects without changing their parent or identity",
           "[smodel][scene]") {
   smodel::Scene first, second;
-  auto parent = first.add<smodel::Square>();
-  auto circle = first.AddCircle(0.25);
+  auto parent = first.add<smodel::Group>();
+  auto circle = first.add_circle(0.25);
   circle->set_parent(parent);
   REQUIRE(second.add(circle) == circle);
   REQUIRE(second.add(circle) == circle);
-  REQUIRE(second.objects.size() == 1);
-  REQUIRE(second.objects[0] == first.objects[1]);
+  REQUIRE(second.members.size() == 1);
+  REQUIRE(second.members[0].object == first.members[1].object);
   REQUIRE(circle->parent() == parent);
-  second.add(smodel::Obj<smodel::Square>{});
-  REQUIRE(second.objects.size() == 2);
+  second.add(smodel::Obj<smodel::Group>{});
+  REQUIRE(second.members.size() == 2);
   REQUIRE_THROWS_AS(second.add(std::shared_ptr<smodel::Circle>{}),
                     std::invalid_argument);
-  REQUIRE(second.objects.size() == 2);
+  REQUIRE_THROWS_AS(second.add(std::shared_ptr<smodel::Circle>{}, true),
+                    std::invalid_argument);
+  REQUIRE(second.members.size() == 2);
+}
+
+TEST_CASE("A member is present whenever any of its additions is", "[smodel][scene]") {
+  math::Param<double> t{0};
+  smodel::Scene scene;
+  auto circle = std::make_shared<smodel::Circle>();
+  REQUIRE(scene.add(circle, t < 1.0) == circle);
+  scene.add(circle, 2.0 < t);
+  REQUIRE(scene.members.size() == 1);
+  const auto present_at = [&](double time) {
+    t = time;
+    return scene.members[0].present.evaluate();
+  };
+  REQUIRE(present_at(0.5));
+  REQUIRE_FALSE(present_at(1.5));
+  REQUIRE(present_at(3));
+  scene.add(circle);
+  REQUIRE(present_at(1.5));
+  scene.add(circle, t < 0.0);
+  REQUIRE(present_at(1.5));
 }
 
 TEST_CASE("A typed Typst source Param keeps its node and fits its content by default",
           "[smodel][typst]") {
   smodel::Scene scene;
   math::Param<gfx::TypstSource> typed{gfx::typst("Hello").dpi(144)};
-  auto title = scene.AddTypst(typed);
+  auto title = scene.add_typst(typed);
   REQUIRE(title->source.get_node() == typed.get_node());
   const auto fitted = title->source.evaluate().layout_content();
   REQUIRE(fitted);
@@ -50,9 +72,9 @@ TEST_CASE("Writable position edits the origin in parent axes and preserves the "
           "linear map",
           "[smodel][position]") {
   smodel::Scene scene;
-  auto parent = scene.add<smodel::Square>();
+  auto parent = scene.add<smodel::Group>();
   parent->translate(4, 0, 0);
-  auto circle = scene.AddCircle();
+  auto circle = scene.add_circle();
   circle->set_parent(parent);
   auto initial = smodel::Transform::translation(1e16, -2, 5) *
                  smodel::Transform::rotation_z(0.3);
