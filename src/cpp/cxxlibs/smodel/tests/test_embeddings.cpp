@@ -9,6 +9,7 @@
 #include <set>
 #include <stdexcept>
 #include <stduuid/uuid.h>
+#include <variant>
 #include <vector>
 
 import math;
@@ -151,6 +152,21 @@ TEST_CASE("Recursive partitions keep each element visible once and preserve grou
   REQUIRE(world[0].evaluate()[0] == -3);
   REQUIRE(world[0].evaluate()[2] == Catch::Approx(1.));
   REQUIRE(world[4].evaluate()[0] == 1);
+}
+
+TEST_CASE("The visualiser places one marker per root element under that element's id", "[smodel][embedding]") {
+  smodel::EmbeddedVector vec{5, 6, 7};
+  smodel::EmbeddingSet groups{vec};
+  smodel::EmbeddingVisualiser visualiser{groups};
+  const auto description = visualiser.get_capability<smodel::RenderDescription>();
+  REQUIRE(description);
+  const auto &markers = std::get<std::vector<smodel::PlacedSurfaceDesc>>(*description);
+  const auto world = groups.world_positions();
+  REQUIRE(markers.size() == vec.size());
+  for (std::size_t i = 0; i < vec.size(); ++i) {
+    REQUIRE(markers[i].id == vec.element_id(i));
+    REQUIRE(markers[i].placement.evaluate().translation_part()[0] == world[i].evaluate()[0]);
+  }
 }
 
 TEST_CASE("Invalid memberships leave the active groups and cursor intact", "[smodel][embedding]") {

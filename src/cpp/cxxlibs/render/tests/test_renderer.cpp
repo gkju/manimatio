@@ -7,7 +7,6 @@
 #include <memory>
 #include <numbers>
 #include <stdexcept>
-#include <stduuid/uuid.h>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -64,15 +63,6 @@ TEST_CASE(
   REQUIRE(std::holds_alternative<smodel::SphereDesc>(
       std::get<smodel::SurfaceDesc>(*description).geometry));
   auto prepared = render::prepare(scene);
-  REQUIRE(prepared.surfaces.size() == 1);
-  REQUIRE(prepared.surfaces[0].id == sphere->get_id());
-  // The lowered field is the exact distance length(p) - radius.
-  auto field = std::get<smodel::SdfRenderDesc>(prepared.surfaces[0].geometry);
-  field.x.set(3);
-  field.y.set(0);
-  field.z.set(4);
-  REQUIRE(field.expr.evaluate() == 5 - 0.25);
-
   const auto camera = camera_above();
   REQUIRE(center_pixel(prepared, camera)[3] == 0);
   radius = 0.85;
@@ -172,16 +162,22 @@ TEST_CASE("Render-only children follow the nearest animated transform",
   parent->translate(x, 0, 0);
   auto light = std::make_shared<RenderOnlyObject>(smodel::PointLightDesc{});
   light->set_parent(parent);
-  auto plane = std::make_shared<RenderOnlyObject>(
-      smodel::SurfaceDesc{smodel::RectangleDesc{}, {smodel::Emission{}}});
+  // Off the light's position, so the plane cannot block the floor below the light.
+  auto plane = std::make_shared<RenderOnlyObject>(smodel::SurfaceDesc{
+      smodel::RectangleDesc{{math::Vec2{{0, 2}}, math::Vec2{{2, 2}}}}, {smodel::Emission{}}});
   plane->set_parent(light);
+  auto floor = surface(smodel::RectangleDesc{{{}, math::Vec2{{20, 2}}}},
+                       smodel::Diffuse{SceneColor{1, 1, 1}});
+  floor->translate(0, 0, -1);
 
-  auto scene = render::prepare(smodel::Scene{{plane, light}});
+  auto scene = render::prepare(smodel::Scene{{plane, light, floor}});
   for (double position : {2., 4.}) {
     x = position;
-    REQUIRE(scene.lights.at(0).world_from_local.evaluate()[0, 3] == position);
-    REQUIRE(center_pixel(scene, camera_above(position))[3] == 1);
-    REQUIRE(center_pixel(scene, camera_above())[3] == 0);
+    REQUIRE(center_pixel(scene, camera_above(position, 2))[3] == 1);
+    REQUIRE(center_pixel(scene, camera_above(0, 2))[3] == 0);
+    // The floor point one unit straight below the light receives intensity / pi.
+    REQUIRE(center_pixel(scene, camera_above(position))[0] ==
+            Catch::Approx(1 / std::numbers::pi));
   }
 }
 
@@ -236,8 +232,10 @@ TEST_CASE("Field coordinate Params select material slots at the final hit",
   REQUIRE(center_pixel(scene, camera_above(-0.5))[0] == 3);
   REQUIRE(center_pixel(scene, camera_above(0.5))[1] == 2);
   REQUIRE(center_pixel(scene, camera_above(1.5))[3] == 0);
-  auto &prepared_field = std::get<smodel::SdfRenderDesc>(scene.surfaces[0].geometry);
-  prepared_field.material_slot = std::size_t{7};
+  auto out_of_range = std::get<smodel::SdfRenderDesc>(object->description.geometry);
+  out_of_range.material_slot = std::size_t{7};
+  object->description.geometry = out_of_range;
+  scene = render::prepare(smodel::Scene{{object}});
   REQUIRE_THROWS_WITH(center_pixel(scene, camera_above()),
                       "Material slot 7 is out of range for a surface with 2 slots");
 }
@@ -313,13 +311,6 @@ TEST_CASE("Animated radii hide a disk or sphere at or below zero and reject nonf
     radius = std::numeric_limits<double>::infinity();
     REQUIRE_THROWS_AS(center_pixel(prepared, camera), std::invalid_argument);
   }
-  render::PreparedScene hand_built;
-  hand_built.surfaces.push_back({{}, Transform{}, smodel::DiskDesc{radius}, {smodel::Emission{}}});
-  radius = -1;
-  REQUIRE(center_pixel(hand_built, camera)[3] == 0);
-  radius = std::numeric_limits<double>::quiet_NaN();
-  REQUIRE_THROWS_AS(center_pixel(hand_built, camera), std::invalid_argument);
-
   // Group items share their object's presence; an empty item must not hide its siblings.
   auto sphere_item = [](double r) {
     return smodel::PlacedSurfaceDesc{{}, Transform{}, {smodel::SphereDesc{r}, {smodel::Emission{}}}};
@@ -423,7 +414,7 @@ TEST_CASE("The default render target is 1080p", "[render][camera]") {
   REQUIRE(target.height() == 1080);
 }
 
-TEST_CASE("Coplanar depth tolerance preserves the camera clip interval",
+TEST_CASE("The layer tolerance never widens the camera clip interval",
           "[render][camera][layers]") {
   const auto outside =
       surface(smodel::RectangleDesc{}, smodel::Emission{SceneColor{1, 0, 0}});

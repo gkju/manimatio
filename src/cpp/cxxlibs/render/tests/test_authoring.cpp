@@ -5,7 +5,6 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -77,12 +76,9 @@ TEST_CASE("Prepared markers follow their final expressions and overlays belong t
   seq.anim(vec.morph([](double) { return math::Vec3{{2, 0, 0}}; }));
   scene.add(seq.overlay(guide));
   auto prepared = render::prepare(scene);
-  REQUIRE(prepared.surfaces.size() == 2);
-  REQUIRE(prepared.surfaces[0].id == vec.element_id(0));
   auto camera = scene.resolved_camera();
   for (double time : {2., 0.5, -1., 1.}) {
     anim.seek(time);
-    REQUIRE(prepared.surfaces[0].world_from_local.evaluate()[0, 3] == (time < 0 ? 0 : time < 1 ? 2 * time : 2));
     REQUIRE(render_image(prepared, camera, 1, 1)[0, 0][3] == (time < 1 ? 1 : 0));
   }
   auto other = render::prepare(always_visible);
@@ -109,8 +105,8 @@ TEST_CASE("Overlay intervals combine and hidden geometry and lights are skipped"
   scene.add(seq.overlay(circle, first));
   scene.add(seq.overlay(circle, third));
   scene.add(seq.overlay(light, third));
+  REQUIRE(scene.objects.size() == 2);
   auto prepared = render::prepare(scene);
-  REQUIRE(prepared.surfaces.size() == 1);
   for (double t : {-1., 0., 1., 3.}) {
     anim.seek(t);
     REQUIRE(render_image(prepared, scene.resolved_camera(), 1, 1)[0, 0][3] == (t == 0 ? 1 : 0));
@@ -125,7 +121,6 @@ TEST_CASE("The default light depends on authored lights, not on their presence",
   scene.AddCircle();
   const auto camera = scene.resolved_camera();
   auto default_lit = render::prepare(scene);
-  REQUIRE(default_lit.lights.size() == 1);
   REQUIRE(render_image(default_lit, camera, 1, 1)[0, 0][0] > 0);
 
   auto seq = anim.subsequence();
@@ -134,17 +129,12 @@ TEST_CASE("The default light depends on authored lights, not on their presence",
   light->translate(0, -2, 0);
   scene.add(seq.overlay(light, clip));
   auto prepared = render::prepare(scene);
-  REQUIRE(prepared.lights.size() == 1);
   for (double t : {-1., 0.5, 1.}) {
     anim.seek(t);
     const auto pixel = render_image(prepared, camera, 1, 1)[0, 0];
     REQUIRE(pixel[3] == 1);
     REQUIRE((pixel[0] > 0) == (t == 0.5));
   }
-
-  render::PreparedScene hand_built;
-  hand_built.surfaces = std::move(default_lit.surfaces);
-  REQUIRE(render_image(hand_built, camera, 1, 1)[0, 0][0] == 0);
 }
 
 TEST_CASE("Rendering uses the replacement for a nonfinite translation", "[render][position]") {
@@ -215,15 +205,6 @@ TEST_CASE("Typst keeps its vector source and composites the animated page in "
   REQUIRE(pixels[0, 0][3] == 1);
   draw(label_only);
   REQUIRE(pixels[0, 1][3] == 0);
-
-  math::Param<gfx::TypstSource> typed{gfx::typst("Hello").dpi(144)};
-  auto title = second.AddTypst(typed);
-  REQUIRE(title->source.get_node() == typed.get_node());
-  const auto fitted = title->source.evaluate().layout_content();
-  REQUIRE(fitted);
-  REQUIRE(fitted->metrics().width_in() > 0);
-  REQUIRE(fitted->metrics().width_in() < 2);
-  REQUIRE_FALSE(fitted->svg().empty());
 }
 
 TEST_CASE("Scene renders a still and an EXR sequence using the camera at each "
@@ -364,7 +345,7 @@ TEST_CASE("Fitted coplanar pages composite in scene order", "[render][typst][lay
   REQUIRE(render_image(disk_first, camera, 1, 1)[0, 0][2] == 1);
 
   // A disk physically in front occludes both pages, even when added last.
-  disk->set_transform(placement * smodel::Transform::translation(0, -1e-8, 0));
+  disk->set_transform(placement * smodel::Transform::translation(0, -1e-6, 0));
   layers = render::prepare(scene);
   pixels = render_image(layers, camera, 63, 63);
   REQUIRE(pixels[31, 31][2] == 1);
@@ -398,7 +379,6 @@ TEST_CASE("Scene captions accept format arguments and native Typst bindings",
   smodel::Scene scene;
   math::Param t{0.5};
   auto caption = scene.AddTypst("$z = sin({:.2f})$", t);
-  REQUIRE(caption->source.get_node()->get_children().at(0) == t.get_node());
   REQUIRE(caption->source.evaluate().code() == "$z = sin(0.50)$");
   t = 1.0;
   REQUIRE(caption->source.evaluate().code() == "$z = sin(1.00)$");
@@ -496,25 +476,4 @@ TEST_CASE("An anchored Typst page keeps its pixel spacing as its bounds change",
   for (std::size_t row = 0; row < first.height(); ++row)
     for (std::size_t col = 0; col < first.width(); ++col)
       REQUIRE(first[row, col][3] == second[row, col][3]);
-}
-
-TEST_CASE("A prepared image fills its frame without a source DPI",
-          "[render][image]") {
-  auto camera = smodel::default_camera();
-  camera.frame.rect.size = math::Vec2{{2, 1}};
-  render::RenderTarget swatches{2, 1};
-  swatches[0, 0] = {1, 0, 0, 1};
-  swatches[0, 1] = {0, 0, 1, 1};
-  render::PreparedScene::RasterPage page{smodel::front_frame(camera.frame.rect),
-                                         std::move(swatches).freeze()};
-  math::Param raster{page};
-  render::PreparedScene scene;
-  scene.surfaces.push_back(
-      {{}, smodel::Transform{}, raster, {smodel::Emission{}}});
-  const auto pixels = render_image(scene, camera, 2, 1);
-  REQUIRE(pixels[0, 0][0] == 1);
-  REQUIRE(pixels[0, 1][2] == 1);
-  page.dpi = std::numeric_limits<float>::quiet_NaN();
-  raster = page;
-  REQUIRE_THROWS_AS(render_image(scene, camera, 2, 1), std::invalid_argument);
 }

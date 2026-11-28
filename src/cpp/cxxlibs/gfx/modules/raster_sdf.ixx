@@ -128,7 +128,7 @@ auto propagate_colors(const Image<Encoding, Channel> &image, const DistanceTrans
           color[3] = 0;
         }
       }
-      colors[row, column] = color;
+      colors.set(row, column, color);
     }
   }
   return std::move(colors).freeze();

@@ -39,7 +39,7 @@ math::Vec<double, 4> radiance(const cpu::RenderScene &scene, const cpu::Ray &ray
   for (const auto &intersection : hits) {
     // The texture's RGB already includes its own alpha.
     color = color + shade(scene, cpu::shading_point(intersection, ray)) * transmission;
-    transmission *= 1 - intersection.coverage();
+    transmission *= 1 - intersection.local.coverage();
     if (transmission == 0)
       break;
   }
@@ -60,7 +60,7 @@ void render_frame(PreparedScene &prepared, const smodel::Camera3D &camera,
   require_valid(pattern);
   // Before evaluate_scene, which rasterises Typst pages.
   const auto rays = cpu::camera_rays(camera, target.width(), target.height());
-  const auto scene = cpu::evaluate_scene(prepared);
+  const auto scene = cpu::evaluate_scene(*prepared.lowered);
   std::vector<cpu::Intersection> hits;
   for (std::size_t row = 0; row < target.height(); ++row)
     for (std::size_t col = 0; col < target.width(); ++col) {
@@ -69,7 +69,7 @@ void render_frame(PreparedScene &prepared, const smodel::Camera3D &camera,
       for (const auto &offset : samples)
         sum = sum + radiance(scene, rays.at(math::Vec2{{double(col) + offset[0], double(row) + offset[1]}}),
                              rays.clip, hits);
-      target[row, col] = RenderTarget::color_type{math::astype<float>(sum / double(samples.size()))};
+      target.set(row, col, RenderTarget::color_type{math::astype<float>(sum / double(samples.size()))});
     }
 }
 } // namespace render

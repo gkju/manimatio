@@ -29,10 +29,14 @@ ffmpeg -framerate 12 -i build/frames/sdf-demo/preview/sphere-%03d.png \
 `smodel::RenderDescription`. A surface supplies native geometry and material
 bindings. A point light supplies intensity and uses its transformed origin for
 its position. An object can also supply a list of placed surfaces, each with
-its own identity and local placement. Preparation retains object UUIDs, world-transform expressions,
-and the material and geometry inputs. A native `SphereDesc` lowers to the
-exact local field `length(p) - radius`. Other consumers can read the original
-sphere description directly.
+its own identity and local placement. The returned `PreparedScene` is opaque:
+it retains world-transform expressions and the material and geometry inputs,
+and only `render_frame` reads it. Preparation lowers each smodel geometry kind
+once. A native `SphereDesc` lowers to the exact local field
+`length(p) - radius`, and an `SdfRenderDesc` is kept as is. Rectangles, disks
+and Typst pages all become one drawing: a frame, a rectangular or elliptical
+outline in that frame's local XY plane, and an optional raster image. Other
+consumers can read the original descriptions directly.
 
 ```cpp
 math::Param<double> radius{0.8};
@@ -55,7 +59,11 @@ such as adding an object, reparenting it, or replacing a captured Expr. Views
 of the same prepared field share its writable coordinate Params, so calls to
 `render_frame` using that field must run sequentially. At each sample time
 the CPU evaluates placements, materials and lights into a `cpu::RenderScene`
-that its intersection and shading functions read.
+that its intersection and shading functions read. Its geometry is a closed
+variant of a plane (every drawing) and a field. Each kind provides
+`intersect` and `local_normal` overloads in local space, and a field also
+chooses its material slot, so adding a kind is a compile error until all of
+them exist.
 
 Every `render_frame` call names its antialiasing pattern. A
 `render::PixelPattern` is plain data: sample offsets in [0,1)² from a pixel's
@@ -108,9 +116,9 @@ per frame before any ray is traced. The intersector subtracts the
 object's world origin before applying its inverse linear transform. This
 preserves local detail when the object and camera are far from the world origin.
 It normalizes each local SDF ray, marches in local units, and converts the hit
-back to the incoming ray parameter. Rectangles intersect their local XY plane
-analytically. At the closest hit, geometry selects slot zero by default. An SDF
-can supply a `material_slot` expression using its local coordinate Params.
+back to the incoming ray parameter. Drawings intersect their local XY plane
+analytically; a disk tests its ellipse against half its bounds. At the closest
+hit, geometry selects slot zero by default. An SDF can supply a `material_slot` expression using its local coordinate Params.
 Each instance binds its slots to opaque `Diffuse` or `Emission` materials. The integrator
 uses Lambertian reflection, inverse-square point lights and hard shadows.
 Shadow rays start on the lit side of the surface. Their origin accounts for
@@ -183,8 +191,9 @@ scheduled clips the default duration is one second. Export prepares the scene on
 clock value or tracked expression when rendering finishes or throws.
 `renderFrames` returns the number of EXRs written, starting at
 `frame-000000.exr`. Stills use the current playhead. EXRs retain float
-premultiplied ACEScg RGBA. PNG previews composite over a dark backdrop and
-apply the OpenColorIO sRGB display view.
+premultiplied ACEScg RGBA. PNG previews composite over a dark backdrop in
+scene space, then apply `gfx::apply_srgb_display_view`, the OpenColorIO sRGB
+display view of gfx's config.
 
 `scene.camera` is an `Expr<std::optional<Camera3D>>` evaluated for each frame.
 An empty value selects an orthographic front view from (0, −10, 0), with world
@@ -268,7 +277,7 @@ SceneColor highlight{4.0f, 1.0f, 0.5f}; // Already scene-linear AP1 values.
 constexpr auto pixel_encoding = gfx::encodings::ACEScg.with_alpha(
     gfx::AlphaMode::PremultipliedLinear);
 gfx::Framebuffer<pixel_encoding> frame{1920, 1080};
-frame[0, 0] = gfx::Color<pixel_encoding>{highlight};
+frame.set(0, 0, gfx::Color<pixel_encoding>{highlight});
 auto image = std::move(frame).freeze();
 ```
 
@@ -281,9 +290,11 @@ Rec.2020 use D65.
 
 Primary conversions use OCIO's bundled
 `cg-config-v4.0.0_aces-v2.0_ocio-v2.5`. The config is explicit, so the `OCIO`
-environment variable does not change the meaning of a typed color. sRGB uses
-OCIO's mirrored-negative curve and PQ uses its built-in ST-2084 transforms.
-Processors are cached and reused, with lossless optimization settings. OCIO
+environment variable does not change the meaning of a typed color. gfx loads it
+once; `gfx::apply_srgb_display_view(rgba, width, height)` maps packed ACEScg
+RGBA through the same config's sRGB display view in place, leaving alpha
+alone. sRGB uses OCIO's mirrored-negative curve and PQ uses its built-in
+ST-2084 transforms. Processors are cached and reused, with lossless optimization settings. OCIO
 evaluates RGB in float32 even for `Color<encoding, double>`; double storage does
 not imply double-precision color conversion. Alpha bypasses OCIO, and copies
 within the same encoding retain the storage type's precision.
@@ -324,12 +335,11 @@ Neither wrapper stores a second
 set of dimensions or placement metadata. Integer packing and image output are
 not implemented here.
 
-Mutable indexing returns a borrowed pixel reference; assignment updates all four
-channels. Read into a `Color`, or index a const framebuffer/image, to copy the
-color value. Like tensor views, pixel references must not outlive the buffer or
-be used after `freeze()`. Exchange pixels with `using std::swap; swap(a, b)` or
-`std::ranges::swap`. Qualified `std::swap` is disabled for the borrowing proxy:
-its temporary would alias an input instead of retaining a pixel value.
+Indexing a framebuffer or image returns a copy of the pixel as a const `Color`,
+so editing a read can never write into the buffer. `set(row, column, color)`
+writes all four channels and accepts only a color in the framebuffer's
+encoding; convert other colors explicitly first. Both go through the tensor's
+strides, so the framebuffer needs no particular memory layout.
 
 Color references:
 [OCIO processors](https://opencolorio.readthedocs.io/en/v2.5.1/api/processors.html),
@@ -678,12 +688,13 @@ One inch of native page size corresponds to one scene unit before layout.
 The page and filled circles lie in the object's XZ plane, with +Z up.
 SVG swatches use linearized sRGB as scene colors, with white at one. Texels
 are converted to premultiplied ACEScg before bilinear filtering. Page coverage
-transmits the uncovered share of camera and shadow rays. Surfaces that meet a
-camera ray at the same depth, within floating-point roundoff, are composited
-in scene order. Coplanar drawings share one plane equation for the frame and
-retain their own texture coordinates. The first is the front layer. Partial coverage lets the next
-layer show through. Text defaults to
-white emission multiplied by the SVG colors. A Blender adapter can consume
+transmits the uncovered share of camera and shadow rays. Hits whose depths
+along a camera ray agree to a relative 1e-9 (about 1e-8 units at scene scale)
+form one layer, so drawings authored on one plane share a layer despite
+transform roundoff. Within a layer the first surface added is in front, the
+opposite of manim, where later objects draw on top; the embeddings snippet
+relies on this order. Partial coverage lets the next layer show through. Text
+defaults to white emission multiplied by the SVG colors. A Blender adapter can consume
 the vector geometry directly. Blender's
 [SVG importer](https://docs.blender.org/manual/en/latest/files/import_export/svg_curve.html)
 has limited support, so preserving SVG in our scene does not imply every SVG can

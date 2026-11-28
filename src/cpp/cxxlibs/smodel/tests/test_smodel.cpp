@@ -100,4 +100,11 @@ TEST_CASE("Render descriptor expression", "[smodel][render]") {
   const SdfRenderDesc bound{x + z, x, y, z};
   z.set(4.0);
   REQUIRE(bound.expr.evaluate() == 4.0);
+
+  // A sphere lowers to the exact distance length(p) - radius.
+  auto sphere = to_sdf(SphereDesc{0.25});
+  sphere.x.set(3);
+  sphere.y.set(0);
+  sphere.z.set(4);
+  REQUIRE(sphere.expr.evaluate() == 5 - 0.25);
 }

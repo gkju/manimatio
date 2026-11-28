@@ -77,7 +77,7 @@ gfx::Image<gfx::encodings::SRGB> align_colors(const gfx::Image<gfx::encodings::S
       int ix = cx - ox;
       int iy = cy - oy;
       if (ix >= 0 && ix < img_w && iy >= 0 && iy < img_h)
-        canvas[cy, cx] = colors[iy, ix];
+        canvas.set(cy, cx, colors[iy, ix]);
     }
   }
   return std::move(canvas).freeze();

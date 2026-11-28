@@ -1,16 +1,18 @@
 module;
 #include <cstddef>
 #include <filesystem>
-#include <optional>
+#include <memory>
 #include <stdexcept>
-#include <stduuid/uuid.h>
-#include <variant>
 #include <vector>
 
 export module render:scene;
 import gfx;
 import math;
 import smodel;
+
+namespace render::cpu {
+struct LoweredScene;
+}
 
 export namespace render {
 using RenderTarget = gfx::Framebuffer<gfx::encodings::ACEScg.with_alpha(
@@ -21,35 +23,6 @@ inline RenderTarget make_render_target(const smodel::RenderOptions &options = {}
     throw std::invalid_argument("A frame needs positive width and height");
   return {options.width, options.height};
 }
-
-struct PreparedScene {
-  struct RasterPage {
-    smodel::Frame frame;
-    gfx::Image<RenderTarget::encoding> image;
-    // Pixels per inch of the original page. Omit to fit the image to the frame.
-    std::optional<float> dpi;
-  };
-  using Geometry = std::variant<smodel::SdfRenderDesc, smodel::RectangleDesc,
-                                smodel::DiskDesc, math::Expr<RasterPage>>;
-
-  struct Surface {
-    uuids::uuid id;
-    math::Expr<smodel::Transform> world_from_local;
-    Geometry geometry;
-    std::vector<smodel::Material> materials;
-    // prepare folds a sphere's radius into this: a nonpositive radius hides it.
-    math::Expr<bool> present{true};
-  };
-  struct PointLight {
-    uuids::uuid id;
-    math::Expr<smodel::Transform> world_from_local;
-    smodel::PointLightDesc light;
-    math::Expr<bool> present{true};
-  };
-  std::vector<Surface> surfaces;
-  // prepare adds smodel::default_light() here when the scene authors no light.
-  std::vector<PointLight> lights;
-};
 
 // Sample offsets in [0,1)^2 from a pixel's top-left corner, y down, equally weighted.
 // The tile repeats every `period` pixels: pixel (row, col) uses
@@ -68,11 +41,31 @@ struct PixelPattern {
 // One sample per axis gives the pixel centre; zero throws.
 PixelPattern stratified_pattern(std::size_t samples_per_axis);
 
+class PreparedScene;
 // Prepare again after adding objects, reparenting them, or replacing their expressions.
 PreparedScene prepare(const smodel::Scene &scene);
 
 void render_frame(PreparedScene &scene, const smodel::Camera3D &camera, RenderTarget &target,
                   const PixelPattern &pattern);
+
+// A scene lowered for the CPU renderer. It keeps the scene's expressions, so each
+// render_frame sees the current Param values. Only prepare builds one.
+class PreparedScene {
+public:
+  PreparedScene(PreparedScene &&) noexcept;
+  PreparedScene &operator=(PreparedScene &&) noexcept;
+  ~PreparedScene();
+
+private:
+  explicit PreparedScene(cpu::LoweredScene lowered);
+  // LoweredScene is defined in :cpu, which imports this partition, so it is boxed to keep
+  // the CPU representation out of this interface.
+  std::unique_ptr<cpu::LoweredScene> lowered;
+
+  friend PreparedScene prepare(const smodel::Scene &scene);
+  friend void render_frame(PreparedScene &scene, const smodel::Camera3D &camera,
+                           RenderTarget &target, const PixelPattern &pattern);
+};
 
 // Check the destination and create its parent directories before tracing.
 void prepare_frame_path(const std::filesystem::path &file);

@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
+import gfx;
 import math;
 import smodel;
 
@@ -30,6 +31,19 @@ TEST_CASE("Scenes share objects without changing their parent or identity",
   REQUIRE_THROWS_AS(second.add(std::shared_ptr<smodel::Circle>{}),
                     std::invalid_argument);
   REQUIRE(second.objects.size() == 2);
+}
+
+TEST_CASE("A typed Typst source Param keeps its node and fits its content by default",
+          "[smodel][typst]") {
+  smodel::Scene scene;
+  math::Param<gfx::TypstSource> typed{gfx::typst("Hello").dpi(144)};
+  auto title = scene.AddTypst(typed);
+  REQUIRE(title->source.get_node() == typed.get_node());
+  const auto fitted = title->source.evaluate().layout_content();
+  REQUIRE(fitted);
+  REQUIRE(fitted->metrics().width_in() > 0);
+  REQUIRE(fitted->metrics().width_in() < 2);
+  REQUIRE_FALSE(fitted->svg().empty());
 }
 
 TEST_CASE("Writable position edits the origin in parent axes and preserves the "

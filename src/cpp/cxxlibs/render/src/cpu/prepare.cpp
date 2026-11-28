@@ -1,12 +1,9 @@
 module;
 #include <algorithm>
 #include <cmath>
-#include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -17,27 +14,62 @@ import math;
 import smodel;
 
 namespace render {
+namespace {
 // Animated extents may pass through zero, so a nonpositive one hides the surface for that frame.
-static bool positive_extent(double extent) {
+bool positive_extent(double extent) {
   if (!std::isfinite(extent))
     throw std::invalid_argument("Surface extents must be finite");
   return extent > 0;
 }
 
+// Group items share the object's presence, so a sphere folds its radius into its own copy.
 // select is lazy, so a surface hidden by its presence never evaluates its radius.
-static math::Expr<bool> shown_while_positive(const math::Expr<bool> &present,
-                                             const math::Expr<double> &radius) {
-  return math::select(present, math::apply(positive_extent, radius), false);
+math::Expr<bool> shown(const smodel::render_desc_t &shape, const math::Expr<bool> &present) {
+  if (const auto *sphere = std::get_if<smodel::SphereDesc>(&shape))
+    return math::select(present, math::apply(positive_extent, sphere->radius), false);
+  return present;
 }
 
-static void require_bounds(const smodel::Rect &rect) {
+void require_bounds(const smodel::Rect &rect) {
   for (std::size_t axis = 0; axis < 2; ++axis)
     if (!std::isfinite(rect.center[axis]) || !std::isfinite(rect.size[axis]) || rect.size[axis] < 0)
       throw std::invalid_argument("Plane bounds must be finite and nonnegative");
 }
 
+// Each smodel geometry kind lowers to a field or a drawing here; shown() adds a sphere's
+// radius to its presence.
+using LoweredGeometry = decltype(cpu::LoweredSurface::geometry);
+
+LoweredGeometry lower(smodel::SdfRenderDesc &&field) { return std::move(field); }
+
+LoweredGeometry lower(smodel::SphereDesc &&sphere) { return smodel::to_sdf(sphere); }
+
+LoweredGeometry lower(smodel::RectangleDesc &&rectangle) {
+  require_bounds(rectangle.rect);
+  return math::Expr<cpu::Drawing>{cpu::Drawing{{rectangle.rect}}};
+}
+
+LoweredGeometry lower(smodel::DiskDesc &&disk) {
+  return math::apply(
+      [](double radius) {
+        // A disk faces forward in XZ. Drawings lie in their frame's XY plane.
+        return cpu::Drawing{smodel::front_frame({{}, math::Vec2{{2 * radius, 2 * radius}}}),
+                            cpu::Outline::Ellipse};
+      },
+      disk.radius);
+}
+
+LoweredGeometry lower(smodel::TypstDesc &&document) { return cpu::prepare_typst(document); }
+} // namespace
+
+PreparedScene::PreparedScene(cpu::LoweredScene lowered)
+    : lowered(std::make_unique<cpu::LoweredScene>(std::move(lowered))) {}
+PreparedScene::PreparedScene(PreparedScene &&) noexcept = default;
+PreparedScene &PreparedScene::operator=(PreparedScene &&) noexcept = default;
+PreparedScene::~PreparedScene() = default;
+
 PreparedScene prepare(const smodel::Scene &scene) {
-  PreparedScene prepared;
+  cpu::LoweredScene lowered;
   for (const auto &object : scene.objects) {
     if (!object)
       throw std::invalid_argument("Scene contains a null object");
@@ -49,46 +81,30 @@ PreparedScene prepare(const smodel::Scene &scene) {
     math::Expr<bool> present{true};
     if (auto it = scene.presence.find(object->get_id()); it != scene.presence.end())
       present = it->second;
-    auto add_surface = [&](const auto &id, math::Expr<smodel::Transform> world, smodel::SurfaceDesc &surface) {
+    auto add_surface = [&](math::Expr<smodel::Transform> world, smodel::SurfaceDesc &surface) {
       if (surface.materials.empty())
         throw std::invalid_argument("A surface needs a material in slot zero");
-      // Group items share the object's presence, so each sphere folds its own radius into a copy.
-      auto shown = present;
-      auto geometry = std::visit(
-          [&](auto &shape) -> PreparedScene::Geometry {
-            using Shape = std::decay_t<decltype(shape)>;
-            if constexpr (std::is_same_v<Shape, smodel::SphereDesc>) {
-              shown = shown_while_positive(shown, shape.radius);
-              return smodel::to_sdf(shape);
-            } else if constexpr (std::is_same_v<Shape, smodel::RectangleDesc>) {
-              require_bounds(shape.rect);
-              return std::move(shape);
-            } else if constexpr (std::is_same_v<Shape, smodel::TypstDesc>)
-              return cpu::prepare_typst(shape);
-            else
-              return std::move(shape);
-          },
-          surface.geometry);
-      prepared.surfaces.push_back({id, std::move(world), std::move(geometry),
-                                   std::move(surface.materials), std::move(shown)});
+      auto surface_present = shown(surface.geometry, present);
+      auto geometry = std::visit([](auto &shape) { return lower(std::move(shape)); }, surface.geometry);
+      lowered.surfaces.push_back({std::move(world), std::move(geometry),
+                                  std::move(surface.materials), std::move(surface_present)});
     };
     if (auto *surface = std::get_if<smodel::SurfaceDesc>(&*description)) {
-      add_surface(object->get_id(), placement, *surface);
+      add_surface(placement, *surface);
     } else if (auto *group = std::get_if<std::vector<smodel::PlacedSurfaceDesc>>(&*description)) {
       for (auto &item : *group)
-        add_surface(item.id, placement * item.placement, item.surface);
+        add_surface(placement * item.placement, item.surface);
     } else {
-      prepared.lights.push_back(
-          {object->get_id(), std::move(placement),
-           std::get<smodel::PointLightDesc>(*description), present});
+      lowered.lights.push_back(
+          {std::move(placement), std::get<smodel::PointLightDesc>(*description), present});
     }
   }
   // Authored lights count even while presence hides them, so lighting cannot jump at a clip boundary.
-  if (prepared.lights.empty() && scene.use_default_light) {
+  if (lowered.lights.empty() && scene.use_default_light) {
     auto [placement, light] = smodel::default_light();
-    prepared.lights.push_back({{}, std::move(placement), std::move(light)});
+    lowered.lights.push_back({std::move(placement), std::move(light)});
   }
-  return prepared;
+  return PreparedScene{std::move(lowered)};
 }
 
 namespace cpu {
@@ -113,41 +129,6 @@ static math::Vec3 opaque_rgb(const smodel::SceneColor &color) {
     throw std::invalid_argument(
         "The CPU integrator requires an opaque surface material");
   return rgb(color);
-}
-
-static bool coplanar(const CompositingOffset &a, const CompositingOffset &b) {
-  constexpr double epsilon = std::numeric_limits<double>::epsilon();
-  const auto orientation = math::matmul(a.normal, b.normal) < 0 ? -1.0 : 1.0;
-  double separation = 0, projected_magnitude = 0, origin_roundoff = 0;
-  for (std::size_t axis = 0; axis < 3; ++axis) {
-    const double normal = a.normal[axis], other_normal = orientation * b.normal[axis];
-    if (std::abs(normal - other_normal) > 8 * epsilon * std::max(std::abs(normal), std::abs(other_normal)))
-      return false;
-    const double from = a.world_origin[axis], to = b.world_origin[axis];
-    const double origin_delta = to - from;
-    const double layout_delta = b.layout_offset[axis] - a.layout_offset[axis];
-    const double projection = normal * (origin_delta + layout_delta);
-    separation += projection;
-    projected_magnitude += std::abs(projection);
-    // Two in-plane positions can round independently when placed far from zero.
-    const double uncertainty = epsilon * std::max(std::abs(from), std::abs(to));
-    origin_roundoff += std::abs(normal) * std::min(std::abs(origin_delta), uncertainty);
-  }
-  const double gap = std::abs(separation);
-  // A separation directly along the normal is real, even one ULP from the next plane.
-  return gap == 0 || (gap < projected_magnitude && gap <= origin_roundoff + 8 * epsilon * projected_magnitude);
-}
-
-static CompositingOffset compositing_offset_for(const Surface &surface, std::vector<CompositingOffset> &planes) {
-  const auto &inverse = surface.local_from_world;
-  math::Vec3 normal{{inverse[2, 0], inverse[2, 1], inverse[2, 2]}};
-  normal = normal / std::max({std::abs(normal[0]), std::abs(normal[1]), std::abs(normal[2])});
-  CompositingOffset offset{normal / length(normal), surface.world_origin, surface.layout_offset};
-  for (const auto &other : planes)
-    if (coplanar(other, offset))
-      return other;
-  planes.push_back(offset);
-  return offset;
 }
 
 static bool has_area(const smodel::Rect &rect) {
@@ -190,80 +171,61 @@ static bool replace_normal_axis(math::Matrix<double, 3, 3> &linear) {
   return true;
 }
 
-RenderScene evaluate_scene(PreparedScene &prepared) {
-  RenderScene scene;
-  std::vector<CompositingOffset> compositing_planes;
-  scene.surfaces.reserve(prepared.surfaces.size());
-  for (auto &source : prepared.surfaces) {
-    if (!source.present.evaluate())
-      continue;
-    const auto placement = source.world_from_local.evaluate();
-    require_affine(placement);
-    Surface surface{};
-    surface.world_origin = placement.translation_part();
-    surface.world_from_local = placement.linear_part();
-    if (auto *field = std::get_if<smodel::SdfRenderDesc>(&source.geometry)) {
-      surface.geometry = std::ref(*field);
-    } else {
-      Plane plane;
-      auto place_plane = [&](const smodel::Transform &frame) {
-        const auto world = placement * frame;
-        require_affine(world);
-        surface.layout_offset = math::matmul(surface.world_from_local, frame.translation_part());
-        surface.world_from_local = world.linear_part();
-      };
-      if (const auto *rectangle =
-              std::get_if<smodel::RectangleDesc>(&source.geometry)) {
-        // prepare rejected negative and nonfinite bounds.
-        plane.bounds = rectangle->rect;
-        if (plane.bounds.size[0] == 0 || plane.bounds.size[1] == 0)
-          continue;
-      } else if (const auto *disk =
-                     std::get_if<smodel::DiskDesc>(&source.geometry)) {
-        const double radius = disk->radius.evaluate();
-        if (!positive_extent(radius))
-          continue;
-        plane.disk_radius = radius;
-        plane.bounds.size = math::Vec2{{2 * radius, 2 * radius}};
-        // A drawing faces forward in XZ. The plane intersector works in XY.
-        place_plane(smodel::front_frame().transform);
-      } else {
-        auto page =
-            std::get<math::Expr<PreparedScene::RasterPage>>(source.geometry)
-                .evaluate();
-        plane.bounds = page.frame.rect;
-        if (page.image.width() == 0 || page.image.height() == 0 || !has_area(plane.bounds))
-          continue;
-        place_plane(page.frame.transform);
-        plane.texture.emplace(std::move(page));
-      }
-      if (!replace_normal_axis(surface.world_from_local))
-        continue;
-      surface.geometry = std::move(plane);
-    }
-    try {
-      surface.local_from_world = math::inverse(surface.world_from_local);
-    } catch (const std::domain_error &) {
-      // The placement is finite and affine, so an axis has collapsed and there is nothing to draw.
-      continue;
-    }
-    if (auto *plane = std::get_if<Plane>(&surface.geometry))
-      plane->compositing_offset = compositing_offset_for(surface, compositing_planes);
-    surface.materials.reserve(source.materials.size());
-    for (const auto &slot : source.materials) {
-      if (const auto *diffuse = std::get_if<smodel::Diffuse>(&slot))
-        surface.materials.push_back(
-            {Material::Kind::Diffuse,
-             opaque_rgb(diffuse->reflectance.evaluate())});
-      else
-        surface.materials.push_back(
-            {Material::Kind::Emission,
-             opaque_rgb(std::get<smodel::Emission>(slot).radiance.evaluate())});
-    }
-    scene.surfaces.push_back(std::move(surface));
+static std::vector<Material> evaluate_materials(const std::vector<smodel::Material> &slots) {
+  std::vector<Material> materials;
+  materials.reserve(slots.size());
+  for (const auto &slot : slots) {
+    if (const auto *diffuse = std::get_if<smodel::Diffuse>(&slot))
+      materials.push_back({Material::Kind::Diffuse, opaque_rgb(diffuse->reflectance.evaluate())});
+    else
+      materials.push_back({Material::Kind::Emission,
+                           opaque_rgb(std::get<smodel::Emission>(slot).radiance.evaluate())});
   }
-  scene.lights.reserve(prepared.lights.size());
-  for (const auto &source : prepared.lights) {
+  return materials;
+}
+
+static std::optional<Surface> place(Geometry geometry, const smodel::Transform &world) {
+  Surface surface{std::move(geometry), world.translation_part(), world.linear_part()};
+  if (std::holds_alternative<Plane>(surface.geometry) && !replace_normal_axis(surface.world_from_local))
+    return std::nullopt;
+  try {
+    surface.local_from_world = math::inverse(surface.world_from_local);
+  } catch (const std::domain_error &) {
+    // The placement is finite and affine, so an axis has collapsed and there is nothing to draw.
+    return std::nullopt;
+  }
+  return surface;
+}
+
+static std::optional<Surface> evaluate_surface(LoweredSurface &source) {
+  if (!source.present.evaluate())
+    return std::nullopt;
+  const auto placement = source.world_from_local.evaluate();
+  require_affine(placement);
+  std::optional<Surface> surface;
+  if (auto *field = std::get_if<smodel::SdfRenderDesc>(&source.geometry)) {
+    surface = place(Field{field}, placement);
+  } else {
+    auto drawing = std::get<math::Expr<Drawing>>(source.geometry).evaluate();
+    if (!has_area(drawing.frame.rect))
+      return std::nullopt;
+    // Lowering builds frames from validated layouts, so only the authored placement needs checking.
+    surface = place(Plane{drawing.frame.rect, drawing.outline, std::move(drawing.texture)},
+                    placement * drawing.frame.transform);
+  }
+  if (surface)
+    surface->materials = evaluate_materials(source.materials);
+  return surface;
+}
+
+RenderScene evaluate_scene(LoweredScene &lowered) {
+  RenderScene scene;
+  scene.surfaces.reserve(lowered.surfaces.size());
+  for (auto &source : lowered.surfaces)
+    if (auto surface = evaluate_surface(source))
+      scene.surfaces.push_back(std::move(*surface));
+  scene.lights.reserve(lowered.lights.size());
+  for (const auto &source : lowered.lights) {
     if (!source.present.evaluate())
       continue;
     const auto placement = source.world_from_local.evaluate();

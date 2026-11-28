@@ -6,6 +6,7 @@ module;
 #include <concepts>
 #include <cstddef>
 #include <limits>
+#include <span>
 #include <stdexcept>
 
 export module gfx:color;
@@ -61,9 +62,6 @@ inline constexpr ColorEncoding Rec2100PQ{
     LuminanceUnit::Nits};
 } // namespace encodings
 
-inline constexpr char ocio_config_name[] =
-    "cg-config-v4.0.0_aces-v2.0_ocio-v2.5";
-
 } // namespace gfx
 
 namespace gfx::detail {
@@ -73,7 +71,7 @@ namespace OCIO = OCIO_NAMESPACE;
 const OCIO::ConstConfigRcPtr &color_config() {
   // Use the same color space definitions regardless of the user's OCIO environment.
   static const auto config =
-      OCIO::Config::CreateFromBuiltinConfig(ocio_config_name);
+      OCIO::Config::CreateFromBuiltinConfig("cg-config-v4.0.0_aces-v2.0_ocio-v2.5");
   return config;
 }
 
@@ -222,9 +220,31 @@ math::Vec3 convert_rgb(math::Vec3 rgb, double alpha) {
   return rgb;
 }
 
+const OCIO::CPUProcessor &srgb_display_view() {
+  static const auto processor = [] {
+    const auto &config = color_config();
+    const char *display = "sRGB - Display";
+    return config
+        ->getProcessor(linear_space_name(RgbSpace::AP1), display,
+                       config->getDefaultView(display), OCIO::TRANSFORM_DIR_FORWARD)
+        ->getDefaultCPUProcessor();
+  }();
+  return *processor;
+}
+
 } // namespace gfx::detail
 
 export namespace gfx {
+
+// Applies the config's sRGB display view in place to scene-linear ACEScg RGBA,
+// packed row by row. Alpha passes through unchanged.
+void apply_srgb_display_view(std::span<float> rgba, std::size_t width, std::size_t height) {
+  if (rgba.size() != width * height * 4)
+    throw std::invalid_argument("The display view needs packed width x height RGBA");
+  detail::OCIO::PackedImageDesc image(rgba.data(), static_cast<long>(width),
+                                      static_cast<long>(height), 4);
+  detail::srgb_display_view().apply(image);
+}
 
 template <ColorEncoding Encoding, std::floating_point Channel = float>
 struct Color {
