@@ -47,7 +47,7 @@ auto target = render::make_render_target(); // 1920×1080
 smodel::Camera3D camera;
 camera.frame.transform = smodel::Transform::translation(0, 0, 4);
 radius.set(1.2);
-render::render_frame(prepared, camera, target);
+render::render_frame(prepared, camera, target, render::stratified_pattern(4));
 ```
 
 Update animation Params between frames. Prepare again after structural edits
@@ -57,45 +57,54 @@ of the same prepared field share its writable coordinate Params, so calls to
 the CPU evaluates placements, materials and lights into a `cpu::RenderScene`
 that its intersection and shading functions read.
 
-The CPU renderer uses a deterministic variant of correlated multi-jittered
-sampling. At the default 16 rays per pixel, each cell of a 4×4 grid gets one
-ray, and all 16 rays have distinct horizontal and vertical positions. A horizontal
-or vertical edge can move through the pixel in 16 coverage steps. Adjacent
-pixels mirror the pattern and each pixel keeps its sample positions across
-frames. [Christensen, Kensler and Kilpatrick, §2.1](https://research.pixar.com/docs/2018.Others.CKK.pdf)
+Every `render_frame` call names its antialiasing pattern. A
+`render::PixelPattern` is plain data: sample offsets in [0,1)² from a pixel's
+top-left corner, y down, grouped into `period × period` cells that tile the
+image, so pixel (row, col) uses `pattern.at(row, col)`. `render_frame` rejects
+a pattern without that many cells or with an empty cell before it evaluates the
+scene. `render::stratified_pattern(n)` is a deterministic variant of correlated
+multi-jittered sampling. At the default 16 rays per pixel (n = 4), each cell of
+a 4×4 grid gets one ray, and all 16 rays have distinct horizontal and vertical
+positions. A horizontal or vertical edge can move through the pixel in 16
+coverage steps. Adjacent pixels mirror x, so the pattern is a 2×2 tile, and each
+pixel keeps its sample positions across frames. [Christensen, Kensler and Kilpatrick, §2.1](https://research.pixar.com/docs/2018.Others.CKK.pdf)
+Authoring builds `stratified_pattern(RenderOptions::samples_per_axis)` before
+preparing the scene.
 
 Each ray contributes scene-linear premultiplied ACEScg and alpha with equal
 weight. Samples are averaged in double precision and rounded to float when the
 pixel is written. For a smaller preview, construct a
 `render::RenderTarget{width, height}`.
-To trace just the pixel center, call
-`render::render_frame(prepared, camera, target, {}, 1)`.
+To trace just the pixel center, pass `render::stratified_pattern(1)`.
 
-For example, `smodel::make_sdf([](auto, auto, auto z) { return z; },
-smodel::SDFKind::Exact)` describes the local XY plane. The factory creates
-the three coordinate Params once. The marcher binds local points and calls
-the usual `Expr::evaluate()`.
-Distances are negative inside. `SDFKind::Estimate` is the default.
+For example, `smodel::make_sdf([](auto, auto, auto z) { return z; })`
+describes the local XY plane. The factory creates the three coordinate Params
+once. The marcher binds local points and calls the usual `Expr::evaluate()`.
 To describe an existing expression directly, pass its three coordinate Params
-to `SdfRenderDesc{expr, kind, x, y, z}`. A field may use any subset of them.
-Mark a true local distance with `SDFKind::Exact`. Estimates use damped
-steps, a gradient-based proximity check, and refinement across observed sign
-changes. A heuristic can still miss a feature if it steps across both sides.
-`MarchSettings::step_fraction` defaults to 0.8, so the marcher advances by
-80% of each estimated distance. Exact SDFs use the full distance.
-Exhausting the budget returns a miss. On an unbounded ray, a positive estimate
-that grows and then overflows also gives a miss. A nonfinite first sample or
-NaN indicates an invalid field. A zero with no measurable gradient has no
-surface normal and gives a miss for both camera and shadow rays.
+to `SdfRenderDesc{expr, x, y, z}`. A field may use any subset of them.
 
-The CPU renderer skips a surface while one or more placement axes have collapsed.
-A drawing (rectangle, disk or Typst page) is placed by its in-plane axes alone,
-so a zero scale along its normal keeps it visible; it is skipped only when
-those axes span no area. A sphere or disk whose radius, or a Typst page whose
-size, is zero or negative is hidden for that frame, so an animated extent may
-pass through zero. A nonfinite radius or page size is an error, and `prepare`
-rejects a `RectangleDesc` with negative or nonfinite bounds. Other surface
-placements need an invertible affine transform. The intersector subtracts the
+A field is negative inside, in local units, and |f| never exceeds the distance
+to the surface. Only the field's author knows how far it can overstate that
+distance: a field whose gradient can reach L > 1 should be written as f / L.
+The marcher sphere-traces from the near end of the ray's interval, stepping by
+|f|, so it cannot cross the surface from outside or from inside. It reports a
+hit once |f| ≤ 1e-4 local units, and a miss after 192 steps or at the far end
+of the interval; an infinite far clip needs no special case. A nonfinite sample
+is an error. Shading takes the normal from a six-sample central
+difference, so a field that is zero with no gradient at its hit, such as f ≡ 0,
+is an error when that hit is shaded. This reverses 8293145's rule that such a
+zero is a miss.
+
+Placements must be finite and affine. A surface whose placement cannot be
+inverted is skipped for that frame, so a scale may animate through zero or a
+subnormal value. A drawing (rectangle, disk or Typst page) is placed by its
+in-plane axes alone, so a zero scale along its normal keeps it visible; it is
+skipped only when those axes span no area. A sphere or disk whose radius, or a
+Typst page whose size, is zero or negative is hidden for that frame, so an
+animated extent may pass through zero. A nonfinite radius or page size is an
+error, and `prepare` rejects a `RectangleDesc` with negative or nonfinite
+bounds. A camera whose placement has a collapsed axis is an error, checked once
+per frame before any ray is traced. The intersector subtracts the
 object's world origin before applying its inverse linear transform. This
 preserves local detail when the object and camera are far from the world origin.
 It normalizes each local SDF ray, marches in local units, and converts the hit
@@ -581,8 +590,7 @@ world +Z up. Default transforms remain identity until positioned explicitly.
 Pixel centers map to frame coordinates with
 `u = (column + 0.5) / width`, `v = 1 - (row + 0.5) / height`.
 
-`render::Ray` contains origin and direction. `at(t)` evaluates its parametric
-line. The camera clips in local viewing depth. Perspective uses the vertical
+The camera clips in local viewing depth. Perspective uses the vertical
 FOV and target aspect. Orthographic fits the complete frame with square pixels.
 
 ## Native scene content and raster resolution

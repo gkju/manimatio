@@ -61,7 +61,7 @@ auto render_image(render::PreparedScene &prepared,
                   const smodel::Camera3D &camera, std::size_t width,
                   std::size_t height) {
   render::RenderTarget target{width, height};
-  render::render_frame(prepared, camera, target, {}, 1);
+  render::render_frame(prepared, camera, target, render::stratified_pattern(1));
   return std::move(target).freeze();
 }
 } // namespace
@@ -155,7 +155,7 @@ TEST_CASE("Rendering uses the replacement for a nonfinite translation", "[render
   circle->position[2] = 0.;
   auto prepared = render::prepare(scene);
   render::RenderTarget pixel{1, 1};
-  render::render_frame(prepared, scene.resolved_camera(), pixel, {}, 1);
+  render::render_frame(prepared, scene.resolved_camera(), pixel, render::stratified_pattern(1));
   REQUIRE(pixel[0, 0][3] == 1);
 }
 
@@ -183,7 +183,7 @@ TEST_CASE("Typst keeps its vector source and composites the animated page in "
   auto label_only = render::prepare(second);
   auto layered = render::prepare(scene);
   const auto draw = [&](auto &prepared) {
-    render::render_frame(prepared, camera, target, {}, 1);
+    render::render_frame(prepared, camera, target, render::stratified_pattern(1));
   };
   draw(label_only);
   const double half = 128. / 255;
@@ -380,7 +380,7 @@ TEST_CASE("Typst coverage transmits shadow rays to a diffuse surface",
   render::RenderTarget target{1, 1};
   const auto center = [&] {
     auto prepared = render::prepare(scene);
-    render::render_frame(prepared, camera, target, {}, 1);
+    render::render_frame(prepared, camera, target, render::stratified_pattern(1));
     return std::as_const(target)[0, 0][0];
   };
   const float directly_lit = center();
@@ -411,7 +411,7 @@ TEST_CASE("Scene captions accept format arguments and native Typst bindings",
   auto prepared = render::prepare(swatches);
   render::RenderTarget target{1, 1};
   const auto draw = [&] {
-    render::render_frame(prepared, swatches.resolved_camera(), target, {}, 1);
+    render::render_frame(prepared, swatches.resolved_camera(), target, render::stratified_pattern(1));
     return std::as_const(target)[0, 0];
   };
   REQUIRE(draw()[0] == Catch::Approx(1).margin(0.001));

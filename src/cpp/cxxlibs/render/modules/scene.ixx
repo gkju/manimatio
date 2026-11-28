@@ -38,35 +38,41 @@ struct PreparedScene {
     Geometry geometry;
     std::vector<smodel::Material> materials;
     // prepare folds a sphere's radius into this: a nonpositive radius hides it.
-    std::optional<math::Expr<bool>> present;
+    math::Expr<bool> present{true};
   };
   struct PointLight {
     uuids::uuid id;
     math::Expr<smodel::Transform> world_from_local;
     smodel::PointLightDesc light;
-    std::optional<math::Expr<bool>> present;
+    math::Expr<bool> present{true};
   };
   std::vector<Surface> surfaces;
   // prepare adds smodel::default_light() here when the scene authors no light.
   std::vector<PointLight> lights;
 };
 
-struct MarchSettings {
-  // Surface hit tolerance in the object's local units.
-  double hit_epsilon = 1e-4;
-  // Maximum marching steps per ray through one SDF.
-  std::size_t max_steps = 192;
-  // Fraction of the estimated distance to march, in (0, 1]. Exact SDFs use the full distance.
-  double step_fraction = 0.8;
+// Sample offsets in [0,1)^2 from a pixel's top-left corner, y down, equally weighted.
+// The tile repeats every `period` pixels: pixel (row, col) uses
+// cells[(row % period) * period + col % period].
+struct PixelPattern {
+  std::size_t period = 1;
+  std::vector<std::vector<math::Vec2>> cells;
+
+  const std::vector<math::Vec2> &at(std::size_t row, std::size_t col) const {
+    return cells[(row % period) * period + col % period];
+  }
 };
+
+// One sample in each cell of an n-by-n grid, with no two sharing an x or a y.
+// Diagonal neighbours share the grid and adjacent pixels mirror its x, a 2-by-2 tile.
+// One sample per axis gives the pixel centre; zero throws.
+PixelPattern stratified_pattern(std::size_t samples_per_axis);
 
 // Prepare again after adding objects, reparenting them, or replacing their expressions.
 PreparedScene prepare(const smodel::Scene &scene);
 
-// With one sample per axis, each ray passes through the pixel center.
 void render_frame(PreparedScene &scene, const smodel::Camera3D &camera, RenderTarget &target,
-                  const MarchSettings &settings = {},
-                  std::size_t samples_per_axis = smodel::RenderOptions{}.samples_per_axis);
+                  const PixelPattern &pattern);
 
 // Check the destination and create its parent directories before tracing.
 void prepare_frame_path(const std::filesystem::path &file);

@@ -25,10 +25,9 @@ static bool positive_extent(double extent) {
 }
 
 // select is lazy, so a surface hidden by its presence never evaluates its radius.
-static math::Expr<bool> shown_while_positive(const std::optional<math::Expr<bool>> &present,
+static math::Expr<bool> shown_while_positive(const math::Expr<bool> &present,
                                              const math::Expr<double> &radius) {
-  auto positive = math::apply(positive_extent, radius);
-  return present ? math::select(*present, positive, false) : positive;
+  return math::select(present, math::apply(positive_extent, radius), false);
 }
 
 static void require_bounds(const smodel::Rect &rect) {
@@ -47,7 +46,7 @@ PreparedScene prepare(const smodel::Scene &scene) {
       continue;
     auto placement =
         smodel::nearest_world_transform(object).value_or(smodel::Transform{});
-    std::optional<math::Expr<bool>> present;
+    math::Expr<bool> present{true};
     if (auto it = scene.presence.find(object->get_id()); it != scene.presence.end())
       present = it->second;
     auto add_surface = [&](const auto &id, math::Expr<smodel::Transform> world, smodel::SurfaceDesc &surface) {
@@ -87,7 +86,7 @@ PreparedScene prepare(const smodel::Scene &scene) {
   // Authored lights count even while presence hides them, so lighting cannot jump at a clip boundary.
   if (prepared.lights.empty() && scene.use_default_light) {
     auto [placement, light] = smodel::default_light();
-    prepared.lights.push_back({{}, std::move(placement), std::move(light), {}});
+    prepared.lights.push_back({{}, std::move(placement), std::move(light)});
   }
   return prepared;
 }
@@ -114,28 +113,6 @@ static math::Vec3 opaque_rgb(const smodel::SceneColor &color) {
     throw std::invalid_argument(
         "The CPU integrator requires an opaque surface material");
   return rgb(color);
-}
-
-static bool has_collapsed_axis(const math::Matrix<double, 3, 3> &linear) {
-  // Remove the scale of each axis before testing whether the three span a volume.
-  math::Matrix<long double, 3, 3> axes;
-  for (std::size_t col = 0; col < 3; ++col) {
-    const long double scale =
-        std::max({std::abs(linear[0, col]), std::abs(linear[1, col]), std::abs(linear[2, col])});
-    if (scale == 0)
-      return true;
-    for (std::size_t row = 0; row < 3; ++row)
-      axes[row, col] = linear[row, col] / scale;
-  }
-  long double determinant = 0, magnitude = 0;
-  for (std::size_t i = 0; i < 3; ++i) {
-    const auto j = (i + 1) % 3, k = (i + 2) % 3;
-    const auto positive = axes[0, i] * axes[1, j] * axes[2, k];
-    const auto negative = axes[0, i] * axes[1, k] * axes[2, j];
-    determinant += positive - negative;
-    magnitude += std::abs(positive) + std::abs(negative);
-  }
-  return std::abs(determinant) <= 8 * std::numeric_limits<double>::epsilon() * magnitude;
 }
 
 static bool coplanar(const CompositingOffset &a, const CompositingOffset &b) {
@@ -218,7 +195,7 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
   std::vector<CompositingOffset> compositing_planes;
   scene.surfaces.reserve(prepared.surfaces.size());
   for (auto &source : prepared.surfaces) {
-    if (source.present && !source.present->evaluate())
+    if (!source.present.evaluate())
       continue;
     const auto placement = source.world_from_local.evaluate();
     require_affine(placement);
@@ -267,9 +244,8 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
     try {
       surface.local_from_world = math::inverse(surface.world_from_local);
     } catch (const std::domain_error &) {
-      if (has_collapsed_axis(surface.world_from_local))
-        continue;
-      throw;
+      // The placement is finite and affine, so an axis has collapsed and there is nothing to draw.
+      continue;
     }
     if (auto *plane = std::get_if<Plane>(&surface.geometry))
       plane->compositing_offset = compositing_offset_for(surface, compositing_planes);
@@ -288,7 +264,7 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
   }
   scene.lights.reserve(prepared.lights.size());
   for (const auto &source : prepared.lights) {
-    if (source.present && !source.present->evaluate())
+    if (!source.present.evaluate())
       continue;
     const auto placement = source.world_from_local.evaluate();
     require_affine(placement);

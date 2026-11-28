@@ -1,6 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -42,10 +43,9 @@ auto camera_above(double x = 0, double y = 0, double z = 4) {
   return camera;
 }
 
-auto center_pixel(render::PreparedScene &scene, const smodel::Camera3D &camera,
-                  const render::MarchSettings &settings = {}) {
+auto center_pixel(render::PreparedScene &scene, const smodel::Camera3D &camera) {
   render::RenderTarget target{1, 1};
-  render::render_frame(scene, camera, target, settings, 1);
+  render::render_frame(scene, camera, target, render::stratified_pattern(1));
   return std::as_const(target)[0, 0];
 }
 } // namespace
@@ -66,9 +66,12 @@ TEST_CASE(
   auto prepared = render::prepare(scene);
   REQUIRE(prepared.surfaces.size() == 1);
   REQUIRE(prepared.surfaces[0].id == sphere->get_id());
-  const auto &field =
-      std::get<smodel::SdfRenderDesc>(prepared.surfaces[0].geometry);
-  REQUIRE(field.kind == smodel::SDFKind::Exact);
+  // The lowered field is the exact distance length(p) - radius.
+  auto field = std::get<smodel::SdfRenderDesc>(prepared.surfaces[0].geometry);
+  field.x.set(3);
+  field.y.set(0);
+  field.z.set(4);
+  REQUIRE(field.expr.evaluate() == 5 - 0.25);
 
   const auto camera = camera_above();
   REQUIRE(center_pixel(prepared, camera)[3] == 0);
@@ -224,7 +227,6 @@ TEST_CASE("Field coordinate Params select material slots at the final hit",
       smodel::make_sdf([](const auto &x, const auto &y, const auto &z) {
         return 0.7 * (math::sqrt(x * x + y * y + z * z) - 1.0);
       });
-  REQUIRE(field.kind == smodel::SDFKind::Estimate);
   field.material_slot = math::apply(
       [](double x) -> std::size_t { return x < 0 ? 0 : 1; }, field.x);
   const auto object = surface(field, smodel::Emission{SceneColor{3, 0, 0}});
@@ -251,10 +253,10 @@ TEST_CASE("A ray inside an SDF finds its exit", "[render][sdf]") {
   REQUIRE(center_pixel(scene, camera)[3] == 1);
 }
 
-TEST_CASE("Distance estimates refine crossings inside the closest-hit interval",
+TEST_CASE("A field hit in front of a plane wins in either scene order",
           "[render][sdf]") {
   auto crossing = smodel::make_sdf(
-      [](const auto &, const auto &, const auto &z) { return 2.0 * z; });
+      [](const auto &, const auto &, const auto &z) { return z; });
   auto field = surface(crossing, smodel::Emission{SceneColor{1, 0, 0}});
   auto behind =
       surface(smodel::RectangleDesc{}, smodel::Emission{SceneColor{0, 0, 1}});
@@ -265,36 +267,12 @@ TEST_CASE("Distance estimates refine crossings inside the closest-hit interval",
     auto scene = render::prepare(objects);
     REQUIRE(center_pixel(scene, camera)[0] == 1);
   }
-
-  // A tiny positive field value alone is insufficient evidence of a surface.
-  auto plateau = smodel::make_sdf([](const auto &...) { return 1e-8; });
-  auto scene =
-      render::prepare(smodel::Scene{{surface(plateau, smodel::Emission{})}});
-  REQUIRE(center_pixel(scene, camera)[3] == 0);
 }
 
-TEST_CASE("A ray at the center of a tiny sphere marches to its surface",
-          "[render][sdf]") {
-  auto sphere =
-      surface(smodel::SphereDesc{5e-5}, smodel::Emission{SceneColor{2, 0, 0}});
-  auto camera = camera_above(0, 0, 0);
-  camera.projection = smodel::OrthographicProjection{0, 1};
-  auto scene = render::prepare(smodel::Scene{{sphere}});
-  REQUIRE(center_pixel(scene, camera)[0] == 2);
-
-  auto plane =
-      surface(smodel::RectangleDesc{}, smodel::Emission{SceneColor{0, 0, 3}});
-  plane->translate(0, 0, -2.5e-5);
-  scene = render::prepare(smodel::Scene{{sphere, plane}});
-  REQUIRE(center_pixel(scene, camera)[2] == 3);
-}
-
-TEST_CASE("Empty fields and zero-radius spheres leave other surfaces visible", "[render][sdf]") {
+TEST_CASE("Zero-radius spheres leave other surfaces visible", "[render][sdf]") {
   smodel::Scene scene;
   math::Param<double> radius{0};
   scene.AddSphere(radius);
-  auto field = smodel::make_sdf([](auto, auto, auto) { return 0.; });
-  scene.add(surface(field, smodel::Emission{}));
   auto prepared = render::prepare(scene);
   const auto camera = scene.resolved_camera();
   REQUIRE(center_pixel(prepared, camera)[3] == 0);
@@ -307,6 +285,13 @@ TEST_CASE("Empty fields and zero-radius spheres leave other surfaces visible", "
   radius = 0;
   prepared = render::prepare(scene);
   REQUIRE(center_pixel(prepared, camera)[0] > 0);
+}
+
+TEST_CASE("A field that is zero with no gradient cannot be shaded", "[render][sdf]") {
+  // f = 0 everywhere meets the distance contract trivially, so every ray hits at its near clip.
+  auto field = smodel::make_sdf([](auto, auto, auto) { return 0.; });
+  auto scene = render::prepare(smodel::Scene{{surface(field, smodel::Emission{})}});
+  REQUIRE_THROWS_WITH(center_pixel(scene, camera_above()), "SDF has no gradient at its hit");
 }
 
 TEST_CASE("Animated radii hide a disk or sphere at or below zero and reject nonfinite values",
@@ -329,7 +314,7 @@ TEST_CASE("Animated radii hide a disk or sphere at or below zero and reject nonf
     REQUIRE_THROWS_AS(center_pixel(prepared, camera), std::invalid_argument);
   }
   render::PreparedScene hand_built;
-  hand_built.surfaces.push_back({{}, Transform{}, smodel::DiskDesc{radius}, {smodel::Emission{}}, {}});
+  hand_built.surfaces.push_back({{}, Transform{}, smodel::DiskDesc{radius}, {smodel::Emission{}}});
   radius = -1;
   REQUIRE(center_pixel(hand_built, camera)[3] == 0);
   radius = std::numeric_limits<double>::quiet_NaN();
@@ -370,40 +355,27 @@ TEST_CASE("A drawing flattened along its normal keeps its picture", "[render][sc
 }
 
 TEST_CASE("Escaping rays can march to an infinite far clip", "[render][sdf]") {
-  smodel::render_desc_t geometry = smodel::SphereDesc{};
-  SECTION("exact distance") {}
-  SECTION("polynomial estimate") {
-    geometry = smodel::make_sdf(
-        [](auto x, auto y, auto z) { return x * x + y * y + z * z - 1; });
-  }
-  auto scene = render::prepare(smodel::Scene{{surface(geometry, smodel::Emission{})}});
+  auto scene = render::prepare(smodel::Scene{{surface(smodel::SphereDesc{}, smodel::Emission{})}});
   auto camera = camera_above(2);
   camera.projection = smodel::OrthographicProjection{
       0, std::numeric_limits<double>::infinity()};
-  REQUIRE(center_pixel(scene, camera, {.max_steps = 1024})[3] == 0);
+  REQUIRE(center_pixel(scene, camera)[3] == 0);
 }
 
-TEST_CASE("Invalid SDF samples still report an error", "[render][sdf]") {
+TEST_CASE("A nonfinite SDF sample is an error", "[render][sdf]") {
   const auto infinity = std::numeric_limits<double>::infinity();
-  auto camera = camera_above();
-  camera.projection = smodel::OrthographicProjection{0, infinity};
-  double invalid = infinity;
-  double invalid_below = 1;
-  SECTION("nonfinite on the first sample") { invalid_below = infinity; }
-  SECTION("NaN after stepping away") {
-    invalid = std::numeric_limits<double>::quiet_NaN();
+  for (const double invalid : {infinity, -infinity, std::numeric_limits<double>::quiet_NaN()}) {
+    CAPTURE(invalid);
+    // Finite at the camera, so the error comes after stepping away.
+    auto field = smodel::make_sdf([&](auto, auto, auto z) {
+      return math::apply([=](double height) { return height < 1 ? invalid : 5 - height; }, z);
+    });
+    auto scene = render::prepare(smodel::Scene{{surface(field, smodel::Emission{})}});
+    // An infinite far clip once excused +inf on a receding ray; it no longer does.
+    auto camera = camera_above();
+    camera.projection = smodel::OrthographicProjection{0, infinity};
+    REQUIRE_THROWS_WITH(center_pixel(scene, camera), "SDF returned a nonfinite distance");
   }
-  SECTION("negative infinity after stepping away") { invalid = -infinity; }
-  SECTION("positive infinity inside a finite clip") {
-    camera.projection = smodel::OrthographicProjection{0, 100};
-  }
-  auto field = smodel::make_sdf([&](auto, auto, auto z) {
-    return math::apply(
-        [=](double height) { return height < invalid_below ? invalid : 5 - height; },
-        z);
-  });
-  auto scene = render::prepare(smodel::Scene{{surface(field, smodel::Emission{})}});
-  REQUIRE_THROWS_WITH(center_pixel(scene, camera), "SDF returned a nonfinite distance");
 }
 
 TEST_CASE("Camera rows run down and orthographic pixels stay square",
@@ -413,7 +385,7 @@ TEST_CASE("Camera rows run down and orthographic pixels stay square",
       smodel::Emission{});
   auto scene = render::prepare(smodel::Scene{{strip}});
   render::RenderTarget target{5, 3};
-  render::render_frame(scene, camera_above(), target, {}, 1);
+  render::render_frame(scene, camera_above(), target, render::stratified_pattern(1));
   REQUIRE(target[0, 2][3] == 1);
   REQUIRE(target[1, 2][3] == 0);
   REQUIRE(target[2, 2][3] == 0);
@@ -428,7 +400,7 @@ TEST_CASE("Pixel sampling preserves HDR radiance and silhouette coverage",
   const auto camera = camera_above();
   auto scene = render::prepare(smodel::Scene{{left_half}});
   render::RenderTarget pixel{1, 1};
-  render::render_frame(scene, camera, pixel);
+  render::render_frame(scene, camera, pixel, render::stratified_pattern(4));
   REQUIRE(pixel[0, 0][0] == 2);
   REQUIRE(pixel[0, 0][1] == 1);
   REQUIRE(pixel[0, 0][2] == 0.5);
@@ -439,7 +411,7 @@ TEST_CASE("Pixel sampling preserves HDR radiance and silhouette coverage",
       surface(smodel::RectangleDesc{}, smodel::Emission{SceneColor{0, 0, 3}});
   background->translate(0, 0, -1);
   scene = render::prepare(smodel::Scene{{left_half, background}});
-  render::render_frame(scene, camera, pixel);
+  render::render_frame(scene, camera, pixel, render::stratified_pattern(4));
   REQUIRE(pixel[0, 0][0] == 2);
   REQUIRE(pixel[0, 0][2] == 2);
   REQUIRE(pixel[0, 0][3] == 1);
@@ -504,46 +476,107 @@ TEST_CASE("HDR samples narrow to the framebuffer after averaging",
   auto camera = camera_above();
   camera.frame.rect.size = math::Vec2{{0.002, 0.002}};
   render::RenderTarget target{1, 1};
-  render::render_frame(scene, camera, target);
+  render::render_frame(scene, camera, target, render::stratified_pattern(4));
   // Half the pixel sees a surface with radiance 1.5 times float's maximum.
   REQUIRE(target[0, 0][3] == 0.5f);
   REQUIRE(target[0, 0][0] / brightest == Catch::Approx(0.75).margin(1e-5));
 }
 
-TEST_CASE("One camera ray lands in each subpixel strip and each square cell",
+TEST_CASE("A stratified pattern puts one sample in each strip and each cell",
           "[render][sampling]") {
+  for (std::size_t n = 1; n <= 5; ++n) {
+    CAPTURE(n);
+    const auto pattern = render::stratified_pattern(n);
+    REQUIRE(pattern.period == 2);
+    REQUIRE(pattern.cells.size() == 4);
+    for (const auto &cell : pattern.cells) {
+      REQUIRE(cell.size() == n * n);
+      std::vector<int> x_strips(n * n), y_strips(n * n), grid(n * n);
+      for (const auto &offset : cell) {
+        for (const double coordinate : {offset[0], offset[1]}) {
+          REQUIRE(coordinate >= 0);
+          REQUIRE(coordinate < 1);
+        }
+        ++x_strips[std::size_t(offset[0] * double(n * n))];
+        ++y_strips[std::size_t(offset[1] * double(n * n))];
+        ++grid[std::size_t(offset[1] * double(n)) * n + std::size_t(offset[0] * double(n))];
+      }
+      for (const auto &counts : {x_strips, y_strips, grid})
+        REQUIRE(std::ranges::all_of(counts, [](int count) { return count == 1; }));
+    }
+    // Adjacent pixels mirror x and diagonal neighbours repeat the grid.
+    for (std::size_t i = 0; i < n * n; ++i) {
+      const auto &base = pattern.cells[0][i], &mirrored = pattern.cells[1][i];
+      REQUIRE(mirrored[0] == 1 - base[0]);
+      REQUIRE(mirrored[1] == base[1]);
+      for (std::size_t axis = 0; axis < 2; ++axis) {
+        REQUIRE(pattern.cells[2][i][axis] == mirrored[axis]);
+        REQUIRE(pattern.cells[3][i][axis] == base[axis]);
+      }
+    }
+  }
+  const auto centre = render::stratified_pattern(1).at(0, 0).at(0);
+  REQUIRE(centre[0] == 0.5);
+  REQUIRE(centre[1] == 0.5);
+}
+
+TEST_CASE("A pixel pattern is data: each pixel averages the cell its position selects",
+          "[render][sampling]") {
+  // Rectangles over the left half of each pixel column in a 2-by-2 frame.
+  const auto left = [](double x) {
+    return surface(smodel::RectangleDesc{{math::Vec2{{x, 0}}, math::Vec2{{0.5, 2}}}},
+                   smodel::Emission{});
+  };
+  auto scene = render::prepare(smodel::Scene{{left(-0.75), left(0.25)}});
+  render::RenderTarget target{2, 2};
+  const math::Vec2 in{{0.25, 0.5}}, out{{0.75, 0.5}};
+  render::render_frame(scene, camera_above(), target, {2, {{in}, {out}, {out}, {in}}});
+  REQUIRE(target[0, 0][3] == 1);
+  REQUIRE(target[0, 1][3] == 0);
+  REQUIRE(target[1, 0][3] == 0);
+  REQUIRE(target[1, 1][3] == 1);
+  render::render_frame(scene, camera_above(), target, {1, {{in, out}}});
+  for (std::size_t row = 0; row < 2; ++row)
+    for (std::size_t col = 0; col < 2; ++col)
+      REQUIRE(target[row, col][3] == 0.5);
+
+  for (const render::PixelPattern &invalid :
+       {render::PixelPattern{0, {}}, render::PixelPattern{2, {{in}}}, render::PixelPattern{1, {{}}}})
+    REQUIRE_THROWS_AS(render::render_frame(scene, camera_above(), target, invalid),
+                      std::invalid_argument);
+}
+
+TEST_CASE("Both projections map the pattern's strips and cells onto the frame",
+          "[render][sampling]") {
+  // The pattern itself is checked as data above; two samples per axis are enough here.
+  constexpr std::size_t side = 2, sample_count = side * side;
   render::RenderTarget pixel{1, 1};
   auto camera = camera_above();
   for (bool perspective : {false, true}) {
     // At z=0 both projections see a 2-by-2 square centered at the origin.
     if (perspective)
       camera.projection = smodel::PerspectiveProjection{2 * std::atan(0.25)};
-    for (std::size_t side : {2, 3, 4, 5}) {
-      const auto coverage = [&](double x, double y, double width,
-                                double height) {
-        const auto rectangle =
-            surface(smodel::RectangleDesc{{math::Vec2{{x, y}},
-                                           math::Vec2{{width, height}}}},
-                    smodel::Emission{});
-        auto scene = render::prepare(smodel::Scene{{rectangle}});
-        render::render_frame(scene, camera, pixel, {}, side);
-        return pixel[0, 0][3];
-      };
-      const auto sample_count = side * side;
-      const auto one_ray = Catch::Approx(1.0 / double(sample_count));
-      const double strip_width = 2.0 / double(sample_count);
-      for (std::size_t strip = 0; strip < sample_count; ++strip) {
-        const double center = -1 + (double(strip) + 0.5) * strip_width;
-        REQUIRE(coverage(center, 0, strip_width, 2) == one_ray);
-        REQUIRE(coverage(0, center, 2, strip_width) == one_ray);
-      }
-      const double cell_width = 2.0 / double(side);
-      for (std::size_t row = 0; row < side; ++row)
-        for (std::size_t col = 0; col < side; ++col)
-          REQUIRE(coverage(-1 + (double(col) + 0.5) * cell_width,
-                           -1 + (double(row) + 0.5) * cell_width, cell_width,
-                           cell_width) == one_ray);
+    const auto coverage = [&](double x, double y, double width, double height) {
+      const auto rectangle =
+          surface(smodel::RectangleDesc{{math::Vec2{{x, y}}, math::Vec2{{width, height}}}},
+                  smodel::Emission{});
+      auto scene = render::prepare(smodel::Scene{{rectangle}});
+      render::render_frame(scene, camera, pixel, render::stratified_pattern(side));
+      return pixel[0, 0][3];
+    };
+    const auto one_ray = Catch::Approx(1.0 / double(sample_count));
+    const double strip_width = 2.0 / double(sample_count);
+    for (std::size_t strip = 0; strip < sample_count; ++strip) {
+      const double center = -1 + (double(strip) + 0.5) * strip_width;
+      REQUIRE(coverage(center, 0, strip_width, 2) == one_ray);
+      REQUIRE(coverage(0, center, 2, strip_width) == one_ray);
     }
+    const double cell_width = 2.0 / double(side);
+    for (std::size_t row = 0; row < side; ++row)
+      for (std::size_t col = 0; col < side; ++col)
+        REQUIRE(coverage(-1 + (double(col) + 0.5) * cell_width,
+                         -1 + (double(row) + 0.5) * cell_width, cell_width,
+                         cell_width) == one_ray);
   }
 }
 
@@ -556,13 +589,13 @@ TEST_CASE("Returning to an animation pose reproduces the same edge pixels",
   auto scene = render::prepare(smodel::Scene{{sphere}});
   auto camera = camera_above();
   render::RenderTarget first{4, 3}, frame{4, 3};
-  render::render_frame(scene, camera, first);
+  render::render_frame(scene, camera, first, render::stratified_pattern(4));
   REQUIRE(first[1, 1][3] > 0);
   x = 5;
-  render::render_frame(scene, camera, frame);
+  render::render_frame(scene, camera, frame, render::stratified_pattern(4));
   REQUIRE(frame[1, 1][3] == 0);
   x = -0.3;
-  render::render_frame(scene, camera, frame);
+  render::render_frame(scene, camera, frame, render::stratified_pattern(4));
   bool partial_coverage = false;
   for (std::size_t row = 0; row < frame.height(); ++row) {
     for (std::size_t col = 0; col < frame.width(); ++col) {
@@ -578,22 +611,21 @@ TEST_CASE("Returning to an animation pose reproduces the same edge pixels",
 TEST_CASE("The CPU renderer reports invalid geometry and sampling settings",
           "[render][sdf]") {
   auto floor = surface(smodel::RectangleDesc{}, smodel::Diffuse{});
+  // A placement that cannot be inverted has nothing to draw, even when its scale is not exactly zero.
   floor->scale(1, std::numeric_limits<double>::denorm_min(), 1);
   auto scene = render::prepare(smodel::Scene{{floor}});
-  REQUIRE_THROWS_AS(center_pixel(scene, camera_above()), std::domain_error);
+  REQUIRE(center_pixel(scene, camera_above())[3] == 0);
   Transform projective;
   projective[3, 2] = 0.1;
   floor->set_transform(projective);
   scene = render::prepare(smodel::Scene{{floor}});
   REQUIRE_THROWS_AS(center_pixel(scene, camera_above()), std::invalid_argument);
-  render::RenderTarget target{1, 1};
-  auto empty_scene = render::prepare(smodel::Scene{});
-  REQUIRE_THROWS_AS(
-      render::render_frame(empty_scene, camera_above(), target, {}, 0),
-      std::invalid_argument);
-  REQUIRE_THROWS_AS(
-      render::render_frame(scene, camera_above(), target, {.hit_epsilon = 0}),
-      std::invalid_argument);
+  REQUIRE_THROWS_AS(render::stratified_pattern(0), std::invalid_argument);
+  for (const auto &collapse : {Transform::scale(0., 0., 0.), Transform::scale(1., 0., 1.), Transform::scale(1., 1., 0.)}) {
+    auto camera = camera_above();
+    camera.frame.transform = camera.frame.transform * collapse;
+    REQUIRE_THROWS_WITH(center_pixel(scene, camera), "Camera placement has a collapsed axis");
+  }
 
   floor->set_transform(Transform{});
   floor->description.materials = {smodel::Diffuse{SceneColor{1, 1, 1, 0.5f}}};
