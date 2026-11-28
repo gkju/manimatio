@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+import math;
 import smodel;
 
 using namespace smodel;
@@ -70,9 +71,10 @@ TEST_CASE("Layout aligns native content in the target frame's axes",
 TEST_CASE("Layout fits uniformly without stretching", "[smodel][layout]") {
   const Rect content{math::Vec2{{200, 50}}, math::Vec2{{400, 100}}};
   const Frame target{{math::Vec2{}, math::Vec2{{6, 4}}}, {}};
-  REQUIRE(scale_to_width(content, 8) == Catch::Approx(0.02));
-  REQUIRE(scale_to_height(content, 2) == Catch::Approx(0.02));
-  REQUIRE(scale_to_fit(content, target.rect) == Catch::Approx(0.015));
+  const auto scale = [&](Layout layout) { return place(content, target, layout).transform[0, 0]; };
+  REQUIRE(scale({.sizing = FitWidth{8}}) == Catch::Approx(0.02));
+  REQUIRE(scale({.sizing = FitHeight{2}}) == Catch::Approx(0.02));
+  REQUIRE(scale({.sizing = FitInside{}}) == Catch::Approx(0.015));
 
   const auto fitted = place(content, target, {.sizing = FitInside{}});
   const auto top_right = fitted.transform.point(math::Vec3{{400, 100, 0}});
@@ -179,17 +181,16 @@ TEST_CASE("Projective directions are tangents at their supplied point",
     REQUIRE(affine_tangent[axis] == affine.direction(vector)[axis]);
 }
 
-TEST_CASE("FitInside handles lines but cannot size a point",
+TEST_CASE("FitInside needs content with area; a fit along a line's length works",
           "[smodel][layout]") {
   const Rect horizontal{math::Vec2{}, math::Vec2{{100, 0}}};
   const Rect vertical{math::Vec2{}, math::Vec2{{0, 100}}};
-  const Frame target{{math::Vec2{}, math::Vec2{{8, 6}}}, {}};
-  REQUIRE(scale_to_fit(horizontal, target.rect) == 0.08);
-  REQUIRE(scale_to_fit(vertical, target.rect) == 0.06);
-  REQUIRE(place(horizontal, target, {.sizing = FitInside{}}).transform[0, 0] ==
-          0.08);
-  REQUIRE(place(vertical, target, {.sizing = FitInside{}}).transform[1, 1] ==
-          0.06);
   const Rect point{math::Vec2{}, math::Vec2{{0, 0}}};
-  REQUIRE_THROWS_AS(scale_to_fit(point, target.rect), std::invalid_argument);
+  const Frame target{{math::Vec2{}, math::Vec2{{8, 6}}}, {}};
+  for (const auto &content : {horizontal, vertical, point})
+    REQUIRE_THROWS_AS(place(content, target, {.sizing = FitInside{}}), std::invalid_argument);
+  REQUIRE(place(horizontal, target, {.sizing = FitWidth{8}}).transform[0, 0] == 0.08);
+  REQUIRE(place(vertical, target, {.sizing = FitHeight{6}}).transform[1, 1] == 0.06);
+  const Rect mirrored{math::Vec2{}, math::Vec2{{-100, 50}}};
+  REQUIRE_THROWS_AS(place(mirrored, target, {.sizing = FitWidth{-8}}), std::invalid_argument);
 }

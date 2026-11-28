@@ -12,7 +12,7 @@ TEST_CASE("Raster SDF keeps pixel distances and respects image strides",
   gfx::Framebuffer<gfx::encodings::ACEScg> frame(64, 8);
   for (std::size_t row = 0; row < frame.height(); ++row)
     for (std::size_t column = 0; column < 32; ++column)
-      frame[row, column] = {4, 0, 0, 1};
+      frame.set(row, column, {4, 0, 0, 1});
   auto image = std::move(frame).freeze();
   auto distances = gfx::esdt::alpha_sdf(image);
   REQUIRE(distances.has_value());
@@ -35,7 +35,7 @@ TEST_CASE("ESDT color propagation preserves alpha separately from RGB",
           "[gfx][esdt]") {
   gfx::Framebuffer<gfx::TypstRaster::encoding> frame(3, 1);
   constexpr float alpha = 0.98f;
-  frame[0, 1] = {alpha, 0, 0, alpha};
+  frame.set(0, 1, {alpha, 0, 0, alpha});
   auto image = std::move(frame).freeze();
   auto colors = gfx::esdt::propagate_colors(image);
   REQUIRE(colors.has_value());
@@ -56,7 +56,7 @@ TEST_CASE("Raster SDF rejects empty images and invalid coverage",
 
   for (float alpha : {-0.1f, 1.1f, std::numeric_limits<float>::quiet_NaN()}) {
     gfx::Framebuffer<gfx::encodings::SRGB> frame(1, 1);
-    frame[0, 0] = {0, 0, 0, alpha};
+    frame.set(0, 0, {0, 0, 0, alpha});
     auto image = std::move(frame).freeze();
     REQUIRE_FALSE(gfx::esdt::alpha_sdf(image).has_value());
   }
@@ -68,9 +68,9 @@ TEST_CASE(
   constexpr auto encoding = gfx::encodings::DisplayP3.with_alpha(
       gfx::AlphaMode::PremultipliedEncoded);
   gfx::Framebuffer<encoding, double> frame(4, 1);
-  frame[0, 0] = {0.5, 0, 0, 0.5};
-  frame[0, 1] = {0, 0, 1, 1};
-  frame[0, 2] = {0.25, 0, 0, 0.25};
+  frame.set(0, 0, {0.5, 0, 0, 0.5});
+  frame.set(0, 1, {0, 0, 1, 1});
+  frame.set(0, 2, {0.25, 0, 0, 0.25});
   const auto image = std::move(frame).freeze();
   auto transform = gfx::esdt::distance_transform(image);
   REQUIRE(transform.has_value());
@@ -93,7 +93,7 @@ TEST_CASE(
 TEST_CASE("Color extension works without any opaque seed or byte quantization",
           "[gfx][esdt]") {
   gfx::Framebuffer<gfx::encodings::SRGB> frame(3, 1);
-  frame[0, 1] = {0.123456f, 0.654321f, 0, 0.001f};
+  frame.set(0, 1, {0.123456f, 0.654321f, 0, 0.001f});
   const auto image = std::move(frame).freeze();
   auto colors = gfx::esdt::propagate_colors(image);
   REQUIRE(colors.has_value());

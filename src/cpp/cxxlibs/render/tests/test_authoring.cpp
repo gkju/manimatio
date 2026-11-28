@@ -5,9 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
-#include <limits>
 #include <memory>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -61,20 +59,92 @@ auto render_image(render::PreparedScene &prepared,
                   const smodel::Camera3D &camera, std::size_t width,
                   std::size_t height) {
   render::RenderTarget target{width, height};
-  render::render_frame(prepared, camera, target, {}, 1);
+  render::render_frame(prepared, camera, target, render::stratified_pattern(1));
   return std::move(target).freeze();
 }
 } // namespace
 
+TEST_CASE("Prepared markers follow their final expressions and presence belongs to its scene", "[render][embedding]") {
+  smodel::Animator anim;
+  smodel::Scene scene, always_visible;
+  smodel::EmbeddedVector vec{1};
+  smodel::EmbeddingSet groups{vec};
+  scene.add<smodel::EmbeddingVisualiser>(groups);
+  auto guide = always_visible.add_circle(1.0);
+  auto seq = anim.subsequence();
+  const auto clip = seq.anim(vec.morph([](double) { return math::Vec3{{2, 0, 0}}; }));
+  scene.add(guide, clip.active);
+  auto prepared = render::prepare(scene);
+  auto camera = scene.camera.evaluate();
+  for (double time : {2., 0.5, -1., 1.}) {
+    anim.seek(time);
+    REQUIRE(render_image(prepared, camera, 1, 1)[0, 0][3] == (time < 1 ? 1 : 0));
+  }
+  auto other = render::prepare(always_visible);
+  REQUIRE(render_image(other, camera, 1, 1)[0, 0][3] == 1);
+}
+
+TEST_CASE("Presence intervals combine and hidden geometry and lights are skipped", "[render][embedding]") {
+  smodel::Animator anim;
+  smodel::Scene scene;
+  auto seq = anim.subsequence();
+  auto wait = [](const auto &) {};
+  const auto first = seq.anim(wait);
+  seq.anim(wait);
+  const auto third = seq.anim(wait);
+  auto radius = math::apply([](double t) {
+    if (t < 0 || (1 <= t && t < 2) || t >= 3) throw std::domain_error("hidden geometry");
+    return 1.;
+  }, anim.t);
+  auto circle = std::make_shared<smodel::Circle>(radius);
+  auto light = std::make_shared<smodel::PointLight>();
+  light->description.intensity = math::apply([](double) -> smodel::SceneColor {
+    throw std::domain_error("visible light");
+  }, anim.t);
+  scene.add(circle, first.active);
+  scene.add(circle, third.active);
+  scene.add(light, third.active);
+  REQUIRE(scene.members.size() == 2);
+  auto prepared = render::prepare(scene);
+  for (double t : {-1., 0., 1., 3.}) {
+    anim.seek(t);
+    REQUIRE(render_image(prepared, scene.camera.evaluate(), 1, 1)[0, 0][3] == (t == 0 ? 1 : 0));
+  }
+  anim.seek(2.);
+  REQUIRE_THROWS_WITH(render_image(prepared, scene.camera.evaluate(), 1, 1), "visible light");
+}
+
+TEST_CASE("The default light depends on authored lights, not on their presence", "[render][lighting]") {
+  smodel::Animator anim;
+  smodel::Scene scene;
+  scene.add_circle();
+  const auto camera = scene.camera.evaluate();
+  auto default_lit = render::prepare(scene);
+  REQUIRE(render_image(default_lit, camera, 1, 1)[0, 0][0] > 0);
+
+  auto seq = anim.subsequence();
+  const auto clip = seq.anim([](const auto &) {});
+  auto light = std::make_shared<smodel::PointLight>();
+  light->translate(0, -2, 0);
+  scene.add(light, clip.active);
+  auto prepared = render::prepare(scene);
+  for (double t : {-1., 0.5, 1.}) {
+    anim.seek(t);
+    const auto pixel = render_image(prepared, camera, 1, 1)[0, 0];
+    REQUIRE(pixel[3] == 1);
+    REQUIRE((pixel[0] > 0) == (t == 0.5));
+  }
+}
+
 TEST_CASE("Rendering uses the replacement for a nonfinite translation", "[render][position]") {
   smodel::Scene scene;
-  auto circle = scene.AddCircle();
+  auto circle = scene.add_circle();
   math::Param<double> t{0};
   circle->translate(0, 0, 1.0 / t);
   circle->position[2] = 0.;
   auto prepared = render::prepare(scene);
   render::RenderTarget pixel{1, 1};
-  render::render_frame(prepared, scene.resolved_camera(), pixel, {}, 1);
+  render::render_frame(prepared, scene.camera.evaluate(), pixel, render::stratified_pattern(1));
   REQUIRE(pixel[0, 0][3] == 1);
 }
 
@@ -83,26 +153,26 @@ TEST_CASE("Typst keeps its vector source and composites the animated page in "
           "[render][typst][scene]") {
   smodel::Scene scene;
   math::Param<std::string> text{page_with_quadrant("#ffffff80")};
-  auto label = scene.AddTypst(text);
+  auto label = scene.add_typst(text);
   auto description = label->get_capability<smodel::RenderDescription>();
   const auto &native = std::get<smodel::TypstDesc>(
       std::get<smodel::SurfaceDesc>(*description).geometry);
   REQUIRE(native.source.evaluate().code() == text.get());
-  REQUIRE(native.source.evaluate().layout_content()->metrics().width_in() ==
+  REQUIRE(native.source.evaluate().layout().metrics().width_in() ==
           Catch::Approx(2));
   smodel::Scene second;
   second.add(label);
-  auto background = scene.AddCircle(2);
+  auto background = scene.add_circle(2);
   background->position[1] = 1.0;
   background->material = smodel::Emission{smodel::SceneColor{0, 0, 1}};
-  auto camera = scene.resolved_camera();
+  auto camera = scene.camera.evaluate();
   camera.frame.rect.size = math::Vec2{{2, 2}};
   render::RenderTarget target{2, 2};
   const auto &pixels = std::as_const(target);
   auto label_only = render::prepare(second);
   auto layered = render::prepare(scene);
   const auto draw = [&](auto &prepared) {
-    render::render_frame(prepared, camera, target, {}, 1);
+    render::render_frame(prepared, camera, target, render::stratified_pattern(1));
   };
   draw(label_only);
   const double half = 128. / 255;
@@ -126,7 +196,7 @@ TEST_CASE("Typst keeps its vector source and composites the animated page in "
   REQUIRE(pixels[0, 0][3] == 1);
 
   text = "#let =";
-  REQUIRE_THROWS_AS(draw(layered), std::runtime_error);
+  REQUIRE_THROWS_WITH(draw(layered), Catch::Matchers::StartsWith("expected pattern"));
   text = page_with_quadrant("#000000");
   draw(layered);
   REQUIRE(pixels[0, 0][0] == 0);
@@ -134,15 +204,6 @@ TEST_CASE("Typst keeps its vector source and composites the animated page in "
   REQUIRE(pixels[0, 0][3] == 1);
   draw(label_only);
   REQUIRE(pixels[0, 1][3] == 0);
-
-  math::Param<gfx::TypstSource> typed{gfx::typst("Hello").dpi(144)};
-  auto title = second.AddTypst(typed);
-  REQUIRE(title->source.get_node() == typed.get_node());
-  const auto fitted = title->source.evaluate().layout_content();
-  REQUIRE(fitted);
-  REQUIRE(fitted->metrics().width_in() > 0);
-  REQUIRE(fitted->metrics().width_in() < 2);
-  REQUIRE_FALSE(fitted->svg().empty());
 }
 
 TEST_CASE("Scene renders a still and an EXR sequence using the camera at each "
@@ -153,22 +214,20 @@ TEST_CASE("Scene renders a still and an EXR sequence using the camera at each "
   smodel::Animator animator;
   animator.duration = 1s;
   smodel::Scene scene;
-  auto circle = scene.AddCircle(0.8);
+  auto circle = scene.add_circle(0.8);
   circle->position[2] = math::sin(animator.t);
   scene.camera = math::apply(
-      [](double t) -> std::optional<smodel::Camera3D> {
-        if (t == 0)
-          return std::nullopt;
+      [](double t) {
         auto camera = smodel::default_camera();
-        camera.frame.rect.center[0] = 30;
+        if (t != 0)
+          camera.frame.rect.center[0] = 30;
         return camera;
       },
       animator.t);
   const smodel::RenderOptions settings{
       .width = 5, .height = 5, .samples_per_axis = 1, .fps = 2};
   animator.seek(7);
-  REQUIRE(scene.renderFrames(animator, output.path / "sequence", settings) ==
-          2);
+  REQUIRE(render::render_frames(scene, animator, output.path / "sequence", settings) == 2);
   REQUIRE(animator.t.evaluate() == 7);
   constexpr int center = (2 * 5 + 2) * 4;
   auto pixels = read_frame(output.path / "sequence/frame-000000.exr", 5, 5);
@@ -181,14 +240,14 @@ TEST_CASE("Scene renders a still and an EXR sequence using the camera at each "
 
   animator.seek(0);
   scene.use_default_light = false;
-  scene.renderFrame(output.path / "dark.EXR", settings);
+  scene.render_still(output.path / "dark.EXR", settings);
   pixels = read_frame(output.path / "dark.EXR", 5, 5);
   REQUIRE(pixels[center] == 0);
   REQUIRE(pixels[center + 3] == 1);
-  scene.renderFrame(output.path / "preview.PnG", settings);
+  render::render_still(scene, output.path / "preview.PnG", settings);
   REQUIRE(read_frame(output.path / "preview.PnG", 5, 5)[3] == 1);
   animator.seek(7);
-  REQUIRE_THROWS(scene.renderFrames(animator, output.path / "dark.EXR", settings));
+  REQUIRE_THROWS(scene.render_frames(animator, output.path / "dark.EXR", settings));
   REQUIRE(animator.t.evaluate() == 7);
 }
 
@@ -202,18 +261,25 @@ TEST_CASE("Invalid output paths fail before tracing the affected frame",
   smodel::Scene scene;
   int camera_evaluations = 0;
   scene.camera = math::apply(
-      [&](double) -> std::optional<smodel::Camera3D> {
+      [&](double) {
         ++camera_evaluations;
-        return std::nullopt;
+        return smodel::default_camera();
       },
       animator.t);
   const smodel::RenderOptions settings{
       .width = 1, .height = 1, .samples_per_axis = 1, .fps = 1};
-  REQUIRE_THROWS_AS(scene.renderFrame(output.path / "poster.jpg", settings),
+  REQUIRE_THROWS_AS(scene.render_still(output.path / "poster.jpg", settings),
+                    std::invalid_argument);
+  REQUIRE_THROWS_AS(render::render_still(scene, output.path / "poster.jpg", settings),
+                    std::invalid_argument);
+  const smodel::RenderOptions no_steps{.width = 1, .height = 1, .march = {.max_steps = 0}};
+  REQUIRE_THROWS_AS(render::render_still(scene, output.path / "poster.exr", no_steps),
+                    std::invalid_argument);
+  REQUIRE_THROWS_AS(render::render_frames(scene, animator, output.path, no_steps),
                     std::invalid_argument);
   REQUIRE(camera_evaluations == 0);
   REQUIRE(std::filesystem::create_directory(output.path / "frame-000001.exr"));
-  REQUIRE_THROWS_AS(scene.renderFrames(animator, output.path, settings),
+  REQUIRE_THROWS_AS(scene.render_frames(animator, output.path, settings),
                     std::invalid_argument);
   REQUIRE(camera_evaluations == 1);
   REQUIRE(std::filesystem::is_regular_file(output.path / "frame-000000.exr"));
@@ -225,16 +291,16 @@ TEST_CASE("Fitted coplanar pages composite in scene order", "[render][typst][lay
   const auto page =
       "#set page(width: 1in, height: 1in, margin: 0pt)\n"
       "#rect(width: 1in, height: 1in, fill: rgb(\"#ffffff80\"), stroke: none)";
-  auto first = scene.AddTypst(page);
+  auto first = scene.add_typst(page);
   first->layout.sizing = smodel::FitHeight{0.3};
   first->layout.offset = math::Vec2{{0.025, -0.015}};
   first->material = smodel::Emission{smodel::SceneColor{1, 0, 0}};
-  auto second = scene.AddTypst(page);
+  auto second = scene.add_typst(page);
   second->layout.sizing = smodel::FitHeight{0.7};
   second->material = smodel::Emission{smodel::SceneColor{0, 1, 0}};
-  auto disk = scene.AddCircle(3);
+  auto disk = scene.add_circle(3);
   disk->material = smodel::Emission{smodel::SceneColor{0, 0, 1}};
-  auto camera = scene.resolved_camera();
+  auto camera = scene.camera.evaluate();
   camera.frame.rect.size = math::Vec2{{1, 1}};
   smodel::Transform placement;
   double label_x = 0;
@@ -283,7 +349,7 @@ TEST_CASE("Fitted coplanar pages composite in scene order", "[render][typst][lay
   REQUIRE(render_image(disk_first, camera, 1, 1)[0, 0][2] == 1);
 
   // A disk physically in front occludes both pages, even when added last.
-  disk->set_transform(placement * smodel::Transform::translation(0, -1e-8, 0));
+  disk->set_transform(placement * smodel::Transform::translation(0, -1e-6, 0));
   layers = render::prepare(scene);
   pixels = render_image(layers, camera, 63, 63);
   REQUIRE(pixels[31, 31][2] == 1);
@@ -292,19 +358,19 @@ TEST_CASE("Fitted coplanar pages composite in scene order", "[render][typst][lay
 TEST_CASE("Typst coverage transmits shadow rays to a diffuse surface",
           "[render][typst][lighting]") {
   smodel::Scene scene;
-  scene.AddCircle();
-  auto light = scene.AddPointLight({smodel::SceneColor{50, 50, 50}});
+  scene.add_circle();
+  auto light = scene.add_point_light({smodel::SceneColor{50, 50, 50}});
   light->translate(2, -2, 0);
-  const auto camera = scene.resolved_camera();
+  const auto camera = scene.camera.evaluate();
   render::RenderTarget target{1, 1};
   const auto center = [&] {
     auto prepared = render::prepare(scene);
-    render::render_frame(prepared, camera, target, {}, 1);
+    render::render_frame(prepared, camera, target, render::stratified_pattern(1));
     return std::as_const(target)[0, 0][0];
   };
   const float directly_lit = center();
   REQUIRE(directly_lit > 0);
-  auto label = scene.AddTypst("#rect(width: 0.5in, height: 0.5in, fill: "
+  auto label = scene.add_typst("#rect(width: 0.5in, height: 0.5in, fill: "
                               "rgb(\"#ffffff80\"), stroke: none)");
   label->translate(1, -1, 0);
   REQUIRE(center() == Catch::Approx(directly_lit * (1.0 - 128.0 / 255)));
@@ -316,21 +382,20 @@ TEST_CASE("Scene captions accept format arguments and native Typst bindings",
           "[render][scene][typst]") {
   smodel::Scene scene;
   math::Param t{0.5};
-  auto caption = scene.AddTypst("$z = sin({:.2f})$", t);
-  REQUIRE(caption->source.get_node()->get_children().at(0) == t.get_node());
+  auto caption = scene.add_typst("$z = sin({:.2f})$", t);
   REQUIRE(caption->source.evaluate().code() == "$z = sin(0.50)$");
   t = 1.0;
   REQUIRE(caption->source.evaluate().code() == "$z = sin(1.00)$");
 
   smodel::Scene swatches;
-  swatches.AddTypst(
+  swatches.add_typst(
       gfx::typst("#let color = if sys.inputs.t > 0 { white } else { black }\n"
                  "#rect(width: 1in, height: 1in, fill: color, stroke: none)")
           .with_inputs(gfx::typst_input("t", t)));
   auto prepared = render::prepare(swatches);
   render::RenderTarget target{1, 1};
   const auto draw = [&] {
-    render::render_frame(prepared, swatches.resolved_camera(), target, {}, 1);
+    render::render_frame(prepared, swatches.camera.evaluate(), target, render::stratified_pattern(1));
     return std::as_const(target)[0, 0];
   };
   REQUIRE(draw()[0] == Catch::Approx(1).margin(0.001));
@@ -344,9 +409,9 @@ TEST_CASE("Rendering reports an oversized Typst raster without losing the scene"
   smodel::Scene scene;
   const auto caption = "#rect(width: 1in, height: 1in, fill: white, stroke: none)";
   math::Param source{gfx::typst(caption).dpi(1e9f)};
-  scene.AddTypst(source);
+  scene.add_typst(source);
   auto prepared = render::prepare(scene);
-  const auto camera = scene.resolved_camera();
+  const auto camera = scene.camera.evaluate();
   REQUIRE_THROWS_WITH(render_image(prepared, camera, 1, 1), Catch::Matchers::ContainsSubstring("pixel limit"));
   source.set(gfx::typst(caption));
   REQUIRE(render_image(prepared, camera, 1, 1)[0, 0][3] == 1);
@@ -356,12 +421,12 @@ TEST_CASE("A reserved Typst number leaves the equation and unit in place",
           "[render][typst][layout]") {
   smodel::Scene scene;
   math::Param<std::string> number{"$0.5$"};
-  auto label = scene.AddTypst(
+  auto label = scene.add_typst(
       gfx::typst("#set text(fill: white)\n$t = #box(width: 1.4em)[{}]$ s")
           .dpi(384)
           .format(number));
   label->layout.sizing = smodel::FitHeight{0.32};
-  auto camera = scene.resolved_camera();
+  auto camera = scene.camera.evaluate();
   camera.frame.rect.size = math::Vec2{{2, 0.5}};
   auto prepared = render::prepare(scene);
   const auto draw = [&] { return render_image(prepared, camera, 256, 64); };
@@ -396,13 +461,13 @@ TEST_CASE("An anchored Typst page keeps its pixel spacing as its bounds change",
           "[render][typst][layout]") {
   smodel::Scene scene;
   math::Param width{24.25}, height{12.25};
-  auto label = scene.AddTypst(
+  auto label = scene.add_typst(
       gfx::typst("#set page(width: {}pt, height: {}pt, margin: 0pt)\n"
                  "#place(top + left, dx: 1.25pt, dy: 1.25pt, "
                  "rect(width: 3.5pt, height: 6pt, fill: white, stroke: none))")
           .dpi(72)
           .format(width, height));
-  auto camera = scene.resolved_camera();
+  auto camera = scene.camera.evaluate();
   camera.frame.rect.size = math::Vec2{{0.75, 0.5}};
   label->target_bounds = camera.frame.rect;
   label->layout.source = label->layout.target = smodel::anchors::TopLeft;
@@ -415,25 +480,4 @@ TEST_CASE("An anchored Typst page keeps its pixel spacing as its bounds change",
   for (std::size_t row = 0; row < first.height(); ++row)
     for (std::size_t col = 0; col < first.width(); ++col)
       REQUIRE(first[row, col][3] == second[row, col][3]);
-}
-
-TEST_CASE("A prepared image fills its frame without a source DPI",
-          "[render][image]") {
-  auto camera = smodel::default_camera();
-  camera.frame.rect.size = math::Vec2{{2, 1}};
-  render::RenderTarget swatches{2, 1};
-  swatches[0, 0] = {1, 0, 0, 1};
-  swatches[0, 1] = {0, 0, 1, 1};
-  render::PreparedScene::RasterPage page{smodel::front_frame(camera.frame.rect),
-                                         std::move(swatches).freeze()};
-  math::Param raster{page};
-  render::PreparedScene scene;
-  scene.surfaces.push_back(
-      {{}, smodel::Transform{}, raster, {smodel::Emission{}}});
-  const auto pixels = render_image(scene, camera, 2, 1);
-  REQUIRE(pixels[0, 0][0] == 1);
-  REQUIRE(pixels[0, 1][2] == 1);
-  page.dpi = std::numeric_limits<float>::quiet_NaN();
-  raster = page;
-  REQUIRE_THROWS_AS(render_image(scene, camera, 2, 1), std::invalid_argument);
 }

@@ -69,9 +69,8 @@ template <IntrinsicOpType Op> struct default_intrinsic {
   }
 };
 template <> struct default_intrinsic<IntrinsicOpType::MatMul> {
-  template <TensorLike A, TensorLike B>
-    requires(A::rank() > 0 && B::rank() > 0 && ProductAccumulable<A, B>)
-  auto operator()(const A &a, const B &b) const {
+  template <typename A, typename B>
+  auto operator()(const A &a, const B &b) const -> decltype(math::matmul(a, b)) {
     return math::matmul(a, b);
   }
 };
@@ -113,6 +112,24 @@ template <> struct default_intrinsic<IntrinsicOpType::Select> {
   template <std::same_as<bool> Condition, std::copy_constructible R>
   R operator()(Condition condition, const R &yes, const R &no) const {
     return condition ? yes : no;
+  }
+};
+
+// The integer types std::cmp_less accepts: no bool and no character types.
+template <typename T>
+concept StandardInteger =
+    std::integral<T> && !std::same_as<T, bool> && !std::same_as<T, char> && !std::same_as<T, wchar_t> &&
+    !std::same_as<T, char8_t> && !std::same_as<T, char16_t> && !std::same_as<T, char32_t>;
+
+template <> struct default_intrinsic<IntrinsicOpType::Less> {
+  template <typename A, typename B>
+    requires(std::is_arithmetic_v<A> && std::is_arithmetic_v<B>)
+  bool operator()(A a, B b) const {
+    // A raw < converts a negative signed operand to a huge unsigned value.
+    if constexpr (StandardInteger<A> && StandardInteger<B>)
+      return std::cmp_less(a, b);
+    else
+      return a < b;
   }
 };
 
@@ -217,17 +234,13 @@ public:
   }
   R operator()(const A &...items) const {
     if constexpr (supported) {
-      std::array<T, sizeof...(A)> converted_elements{static_cast<T>(items)...};
-      if constexpr (detail::is_inline<R>) {
-        return R{converted_elements};
-      } else {
-        return [&]<std::size_t... E>(std::extents<std::size_t, E...>) {
-          MutableTensor<T, E...> output(shape);
-          std::copy(converted_elements.begin(), converted_elements.end(),
-                    output.view().data_handle());
-          return std::move(output).freeze();
-        }(shape);
-      }
+      constexpr auto kind = detail::is_inline<R> ? detail::ResultKind::Inline
+                                                 : detail::ResultKind::Tensor;
+      const std::array<T, sizeof...(A)> elements{static_cast<T>(items)...};
+      // Results are filled in row-major order, which is the entry order.
+      std::size_t next = 0;
+      return detail::generate_tensor_result<T, kind>(
+          shape, [&](const auto &) { return elements[next++]; });
     } else {
       throw UnsupportedIntrinsic(IntrinsicOpType::TensorConstruct);
     }

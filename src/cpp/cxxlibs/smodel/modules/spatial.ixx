@@ -79,9 +79,33 @@ struct Rect {
   math::Vec2 size{{2.0, 2.0}};
 };
 
+// Each user of a Rect adds its own rule for the sign of the extents.
+inline bool is_finite(const Rect &rect) {
+  return std::isfinite(rect.center[0]) && std::isfinite(rect.center[1]) &&
+         std::isfinite(rect.size[0]) && std::isfinite(rect.size[1]);
+}
+
 // Right-handed, column vectors: parent * local applies local first.
 class Transform {
   math::Matrix4x4 values_ = detail::homogeneous::identity;
+
+  // Defined before the factories: translation(Vec3) instantiates it inside the class body.
+  template <typename Scalar>
+  static constexpr auto from_entries(const Scalar (&entries)[4][4]) {
+    if constexpr (math::IsExpr<Scalar>) {
+      // Construct a Matrix4x4 directly so evaluating it needs no tensor allocation.
+      auto matrix = [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return math::construct<math::Matrix4x4>(entries[I / 4][I % 4]...);
+      }(std::make_index_sequence<16>{});
+      return math::cast<Transform>(matrix);
+    } else {
+      math::Matrix4x4 matrix;
+      for (std::size_t row = 0; row < 4; ++row)
+        for (std::size_t column = 0; column < 4; ++column)
+          matrix[row, column] = entries[row][column];
+      return Transform{matrix};
+    }
+  }
 
 public:
   constexpr Transform() = default;
@@ -106,21 +130,15 @@ public:
   template <detail::TransformScalar X, detail::TransformScalar Y,
             detail::TransformScalar Z>
   static constexpr auto translation(const X &x, const Y &y, const Z &z) {
-    if constexpr (math::IsExpr<X> || math::IsExpr<Y> || math::IsExpr<Z>) {
-      const math::Expr<double> zero{0}, one{1};
-      const math::Expr<double> entries[4][4]{
-          {one, zero, zero, math::cast<double>(x)},
-          {zero, one, zero, math::cast<double>(y)},
-          {zero, zero, one, math::cast<double>(z)},
-          {zero, zero, zero, one}};
-      return from_entries(entries);
-    } else {
-      Transform transform;
-      transform[0, 3] = x;
-      transform[1, 3] = y;
-      transform[2, 3] = z;
-      return transform;
-    }
+    using Scalar = std::conditional_t<math::IsExpr<X> || math::IsExpr<Y> ||
+                                          math::IsExpr<Z>,
+                                      math::Expr<double>, double>;
+    const Scalar zero{0}, one{1};
+    const Scalar entries[4][4]{{one, zero, zero, math::cast<double>(x)},
+                               {zero, one, zero, math::cast<double>(y)},
+                               {zero, zero, one, math::cast<double>(z)},
+                               {zero, zero, zero, one}};
+    return from_entries(entries);
   }
 
   static constexpr Transform translation(math::Vec3 offset) {
@@ -129,7 +147,10 @@ public:
 
   template <math::IsExpr V>
     requires std::same_as<math::expr_value_t<V>, math::Vec3>
-  static auto translation(const V &offset);
+  static auto translation(const V &offset) {
+    return translation(math::element(offset, 0uz), math::element(offset, 1uz),
+                       math::element(offset, 2uz));
+  }
 
   template <detail::TransformScalar X, detail::TransformScalar Y,
             detail::TransformScalar Z>
@@ -246,29 +267,6 @@ private:
     return static_cast<double>(value);
   }
 
-  template <typename Scalar>
-  static constexpr auto from_entries(const Scalar (&entries)[4][4]) {
-    if constexpr (math::IsExpr<Scalar>) {
-      // Construct a Matrix4x4 directly so evaluating it needs no tensor allocation.
-      auto matrix = [&]<std::size_t... I>(std::index_sequence<I...>) {
-        using Constructor = math::Intrinsic<
-            math::IntrinsicOpType::TensorConstruct,
-            math::Matrix4x4(
-                math::expr_value_t<decltype(entries[I / 4][I % 4])>...)>;
-        return math::make_intrinsic(Constructor{math::Matrix4x4::Shape{}},
-                                    entries[I / 4][I % 4]...);
-      }(std::make_index_sequence<16>{});
-      return math::make_intrinsic<math::IntrinsicOpType::Cast, Transform>(
-          matrix);
-    } else {
-      math::Matrix4x4 matrix;
-      for (std::size_t row = 0; row < 4; ++row)
-        for (std::size_t column = 0; column < 4; ++column)
-          matrix[row, column] = entries[row][column];
-      return Transform{matrix};
-    }
-  }
-
   template <detail::TransformScalar T>
   static auto rotation(std::size_t axis, const T &radians) {
     using std::cos;
@@ -289,14 +287,6 @@ private:
     return from_entries(entries);
   }
 };
-
-template <math::IsExpr V>
-  requires std::same_as<math::expr_value_t<V>, math::Vec3>
-auto Transform::translation(const V &offset) {
-  using enum math::IntrinsicOpType;
-  return translation(math::make_intrinsic<ElementAt>(offset, 0uz), math::make_intrinsic<ElementAt>(offset, 1uz),
-                     math::make_intrinsic<ElementAt>(offset, 2uz));
-}
 
 } // namespace smodel
 
@@ -333,9 +323,8 @@ template <typename A, typename B>
            std::same_as<math::expr_value_t<A>, Transform> &&
            std::same_as<math::expr_value_t<B>, Transform>)
 auto operator*(const A &parent, const B &local) {
-  return math::make_intrinsic<math::IntrinsicOpType::Cast, Transform>(
-      math::matmul(detail::transform_matrix(parent),
-                   detail::transform_matrix(local)));
+  return math::cast<Transform>(math::matmul(detail::transform_matrix(parent),
+                                           detail::transform_matrix(local)));
 }
 
 template <typename T, typename Position>
@@ -429,6 +418,8 @@ public:
   Frame frame;
 };
 
+// Orthographic: frame.rect is the view, fitted with square pixels, and its center
+// shifts it. Perspective ignores frame.rect: vertical_fov and the target's aspect set it.
 class Camera3D {
 public:
   static constexpr math::Vec3 forward{{0.0, 0.0, -1.0}};

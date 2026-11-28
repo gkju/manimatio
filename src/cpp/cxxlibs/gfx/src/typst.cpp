@@ -5,23 +5,21 @@ module;
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
-#include <expected>
 #include <format>
 #include <map>
-#include <new>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 module gfx;
 
 namespace gfx {
 namespace {
-rust::Box<::TypstInputs> native_inputs(const std::map<std::string, TypstValue> &bindings) {
-  auto inputs = ::new_typst_inputs();
+rust::Box<manimatio::rust::TypstInputs> native_inputs(const std::map<std::string, TypstValue> &bindings) {
+  auto inputs = manimatio::rust::new_typst_inputs();
   for (const auto &[name, input] : bindings)
     std::visit(
         [&](const auto &value) {
@@ -41,72 +39,47 @@ rust::Box<::TypstInputs> native_inputs(const std::map<std::string, TypstValue> &
   return inputs;
 }
 
-auto invalid_input(const std::exception &error) {
-  return std::unexpected(
-      TypstError{TypstErrorStage::InvalidInput, error.what()});
+// Later set rules win, so a page size set in the source replaces this fit.
+std::string fitted_pages(const std::string &code) {
+  return "#set page(width: auto, height: auto, margin: 0pt)\n" + code;
+}
+
+TypstLayout to_layout(const manimatio::rust::TypstPage &page) {
+  return {std::string(page.svg), {page.width_pt, page.height_pt}};
 }
 } // namespace
 
-std::string detail::utf8_character(char32_t codepoint) {
-  try {
-    return static_cast<std::string>(::utf8_character(codepoint));
-  } catch (const rust::Error &error) {
-    throw std::invalid_argument(error.what());
-  }
-}
-
 void TypstSource::format_code(std::format_args args) {
-  if (!code_)
-    return;
   try {
-    *code_ = std::vformat(*code_, args);
+    code_ = std::vformat(code_, args);
   } catch (const std::format_error &error) {
-    code_ = std::unexpected(TypstError{
-        TypstErrorStage::InvalidInput,
+    throw std::invalid_argument(
         std::format("Invalid Typst format string ({}). Double literal braces in the source.\n{}", error.what(),
-                    *code_)});
+                    code_));
   }
 }
 
-Result<TypstLayout> TypstSource::layout_code(const std::string &code) const {
-  try {
-    const auto page =
-        inputs_.empty()
-            ? ::layout_typst(code)
-            : ::layout_typst_with_inputs(code, *native_inputs(inputs_));
-    if (!page.error.empty())
-      return std::unexpected(TypstError{TypstErrorStage::Compile,
-                                        static_cast<std::string>(page.error)});
-    return TypstLayout{static_cast<std::string>(page.svg),
-                       {page.width_pt, page.height_pt}};
-  } catch (const rust::Error &error) {
-    return invalid_input(error); // A binding contained invalid JSON.
-  } catch (const std::invalid_argument &error) {
-    return invalid_input(error); // rust::Str requires UTF-8.
-  }
+TypstLayout TypstSource::layout() const {
+  return to_layout(manimatio::rust::layout_typst(fitted_pages(code_), native_inputs(inputs_)));
 }
 
-Result<TypstRaster> TypstLayout::rgba(float dpi) const {
+std::vector<TypstLayout> TypstSource::layout_pages() const {
+  const auto pages = manimatio::rust::layout_typst_pages(fitted_pages(code_), native_inputs(inputs_));
+  std::vector<TypstLayout> layouts;
+  layouts.reserve(pages.size());
+  for (const auto &page : pages)
+    layouts.push_back(to_layout(page));
+  return layouts;
+}
+
+TypstRaster TypstLayout::rgba(float dpi) const {
   if (!std::isfinite(dpi) || dpi <= 0)
-    return std::unexpected(TypstError{TypstErrorStage::InvalidInput,
-                                      "DPI must be finite and positive"});
-  try {
-    const auto raster = ::rasterize_svg(svg_, dpi);
-    if (!raster.error.empty())
-      return std::unexpected(TypstError{
-          TypstErrorStage::Rasterize, static_cast<std::string>(raster.error)});
-    Framebuffer<TypstRaster::encoding> frame(raster.width, raster.height);
-    if (raster.data.size() != frame.pixels.size())
-      return std::unexpected(
-          TypstError{TypstErrorStage::Rasterize, "RGBA buffer size mismatch"});
-    auto *channels = frame.pixels.view().data_handle();
-    for (std::size_t i = 0; i < raster.data.size(); ++i)
-      channels[i] = raster.data.data()[i] / 255.0f;
-    return std::move(frame).freeze();
-  } catch (const std::bad_alloc &) {
-    return std::unexpected(TypstError{TypstErrorStage::Rasterize, "Cannot allocate the Typst framebuffer"});
-  } catch (const std::invalid_argument &error) {
-    return invalid_input(error);
-  }
+    throw std::invalid_argument("DPI must be finite and positive");
+  const auto raster = manimatio::rust::rasterize_svg(svg_, dpi);
+  Framebuffer<TypstRaster::encoding> frame(raster.width, raster.height);
+  auto *channels = frame.pixels.view().data_handle();
+  for (std::size_t i = 0; i < raster.data.size(); ++i)
+    channels[i] = raster.data[i] / 255.0f;
+  return std::move(frame).freeze();
 }
 } // namespace gfx

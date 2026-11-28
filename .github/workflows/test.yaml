@@ -14,16 +14,13 @@ jobs:
       # Cargo runs inside Ninja; limit both to leave memory for the runner.
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       CARGO_BUILD_JOBS: "1"
-      # Typst's debug info is costly, and CI does not reuse incremental builds.
-      CARGO_PROFILE_DEV_DEBUG: "0"
+      # CI does not reuse incremental builds.
       CARGO_INCREMENTAL: "0"
 
     permissions:
       contents: read
-      issues: read
+      actions: read
       checks: write
-      id-token: write
-      pull-requests: write
 
     steps:
       - name: Checkout code
@@ -42,44 +39,39 @@ jobs:
         with:
           use-flakehub: false
 
+      # vcpkg.json has no builtin-baseline, so the submodule commit pins the port versions.
+      - name: Read vcpkg revision
+        id: vcpkg-rev
+        run: echo "sha=$(git rev-parse HEAD:vcpkg)" >> "$GITHUB_OUTPUT"
+
       - name: Setup vcpkg cache
         uses: actions/cache@v4
         with:
           path: |
             .vcpkg/downloads
             .vcpkg/bincache
-          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json', 'flake.nix', 'flake.lock') }}
+          key: ${{ runner.os }}-vcpkg-${{ steps.vcpkg-rev.outputs.sha }}-${{ hashFiles('vcpkg.json', 'flake.nix', 'flake.lock') }}
           restore-keys: |
             ${{ runner.os }}-vcpkg-
 
       - name: Configure
         run: |
-          echo "::group::Configure"
-          nix develop -c cmake --preset nix-dev \
+          nix develop -c just reconfigure \
             "-DVCPKG_INSTALL_OPTIONS=--clean-buildtrees-after-build;--clean-packages-after-build"
-          echo "::endgroup::"
 
-      - name: Build
-        run: |
-          echo "::group::Build"
-          nix develop -c cmake --build --preset nix-dev --target tests
-          echo "::endgroup::"
+      # Snippets are the documented way to render the target pictures; keep them compiling.
+      - name: Build snippets
+        run: nix develop -c just snippets
 
       - name: Run tests
-        id: ctest
-        continue-on-error: true
-        run: |
-          mkdir -p build/nix-dev/test-results
-          echo "::group::CTest"
-          nix develop -c ctest --preset nix-dev
-          echo "::endgroup::"
+        run: nix develop -c just test
 
       - name: Test report
         if: ${{ !cancelled() }}
         uses: dorny/test-reporter@v2
         with:
           name: "CTest (nix-dev / ${{ github.event_name }})"
-          path: build/nix-dev/test-results/ctest.xml
+          path: build/nix-dev/ctest.xml
           reporter: java-junit
           use-actions-summary: "true"
           only-summary: "false"
@@ -95,9 +87,5 @@ jobs:
         with:
           name: test-results
           path: |
-            build/nix-dev/test-results/ctest.xml
-            build/nix-dev/test-results/ctest.log
-
-      - name: Fail job if tests failed
-        if: ${{ steps.ctest.outcome != 'success' }}
-        run: exit 1
+            build/nix-dev/ctest.xml
+            build/nix-dev/ctest.log

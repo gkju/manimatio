@@ -2,6 +2,7 @@ module;
 
 #include <concepts>
 #include <memory>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -35,17 +36,25 @@ template <typename T> using expr_value_t = typename extract_value_type<T>::type;
 
 template <typename T> auto get_node_from(const T &value) {
   if constexpr (IsExpr<T>) {
-    return value.get_node();
+    // Only Expr checks its node on construction; other handles can hold null,
+    // and graph nodes take their operands as non-null.
+    auto node = value.get_node();
+    if (!node)
+      throw std::invalid_argument("Null expression operand");
+    return node;
   } else {
     return std::make_shared<ConstantNode<expr_value_t<T>>>(value);
   }
 }
 
 // The callback runs on the CPU at evaluation time. Its inputs remain visible in the graph.
+// A returned reference is copied while the argument temporaries are still alive.
 template <typename F, typename... Args>
+  requires std::invocable<const std::decay_t<F> &, expr_value_t<Args>...> &&
+           (!std::is_void_v<std::invoke_result_t<const std::decay_t<F> &, expr_value_t<Args>...>>)
 auto apply(F &&function, const Args &...args) {
-  using R =
-      std::invoke_result_t<const std::decay_t<F> &, expr_value_t<Args>...>;
+  using R = std::remove_cvref_t<
+      std::invoke_result_t<const std::decay_t<F> &, expr_value_t<Args>...>>;
   auto input_nodes = std::make_tuple(get_node_from(args)...);
 
   auto node =
@@ -139,6 +148,7 @@ MATH_EXPR_BINARY(operator+, Add)
 MATH_EXPR_BINARY(operator-, Sub)
 MATH_EXPR_BINARY(operator*, Mul)
 MATH_EXPR_BINARY(operator/, Div)
+MATH_EXPR_BINARY(operator<, Less)
 MATH_EXPR_UNARY(operator-, Negate)
 MATH_EXPR_UNARY(sin, Sin)
 MATH_EXPR_UNARY(cos, Cos)
@@ -158,6 +168,28 @@ MATH_EXPR_BINARY(max, Max)
 MATH_EXPR_BINARY(matmul, MatMul)
 #undef MATH_EXPR_UNARY
 #undef MATH_EXPR_BINARY
+
+// Both branches belong to the graph. Evaluation reads only the chosen branch.
+template <typename A, typename B>
+auto select(const Expr<bool> &condition, const A &yes, const B &no)
+    -> decltype(make_intrinsic<IntrinsicOpType::Select>(condition, yes, no)) {
+  return make_intrinsic<IntrinsicOpType::Select>(condition, yes, no);
+}
+
+// Indices are std::size_t operands and are bounds-checked at evaluation.
+template <typename A, typename... I>
+  requires(IsExpr<A> || ... || IsExpr<I>)
+auto element(const A &a, const I &...indices)
+    -> decltype(make_intrinsic<IntrinsicOpType::ElementAt>(a, indices...)) {
+  return make_intrinsic<IntrinsicOpType::ElementAt>(a, indices...);
+}
+// A copy of a with one element replaced; a itself is never modified.
+template <typename A, typename V, typename... I>
+  requires((IsExpr<A> || IsExpr<V>) || ... || IsExpr<I>)
+auto with_element(const A &a, const V &value, const I &...indices)
+    -> decltype(make_intrinsic<IntrinsicOpType::WithElement>(a, value, indices...)) {
+  return make_intrinsic<IntrinsicOpType::WithElement>(a, value, indices...);
+}
 
 // Match std::min/max's same-type overloads so Expr/Param win lookup.
 template <IsExpr A>

@@ -15,9 +15,6 @@ public:
   }
   int compute() const override { return value; }
   std::size_t dependent_count() const { return dependents.size(); }
-  math::NodeType get_node_type() const override {
-    return math::NodeType::Param;
-  }
   math::NodeDesc describe() const override {
     return {
         math::type_descriptor<int>(), math::ParamDesc{}, {math::Backend::Cpu}};

@@ -5,6 +5,7 @@
 
 import gfx;
 import math;
+import render;
 import smodel;
 
 int main(int argc, char **argv) try {
@@ -15,12 +16,12 @@ int main(int argc, char **argv) try {
   smodel::Animator animation{clock};
   animation.duration = 2s;
   smodel::Scene scene;
-  auto circle = scene.AddCircle(0.65);
+  auto circle = scene.add_circle(0.65);
   circle->position[2] = math::sin(animation.t * std::numbers::pi) * 0.85;
   circle->material = smodel::Diffuse{smodel::SceneColor{0.2f, 0.7f, 1.0f}};
 
   // Reserve space for the seconds so the equation and unit stay still.
-  auto caption = scene.AddTypst(gfx::typst(384,
+  auto caption = scene.add_typst(gfx::typst(384,
                                            "#set text(fill: white)\n"
                                            "$t = #box(width: 1.4em)[${:.1f}$]$ s",
                                            animation.t));
@@ -28,8 +29,8 @@ int main(int argc, char **argv) try {
   caption->layout.sizing = smodel::FitHeight{0.32};
 
   animation.seek(0.5);
-  scene.renderFrame(output / "poster.png");
-  const auto count = scene.renderFrames(animation, output, {.fps = 12});
+  scene.render_still(output / "poster.png");
+  const auto count = scene.render_frames(animation, output, {.fps = 12});
   std::cout << "Wrote the poster and " << count << " EXR frames to " << output
             << '\n';
 } catch (const std::exception &error) {

@@ -253,7 +253,6 @@ TEST_CASE("Literal transform authoring retains expression products",
   Circle circle;
   circle.translate(1, 0, 0).translate(2, 0, 0);
   const auto local = circle.local_transform();
-  REQUIRE(local.get_node()->get_node_type() == math::NodeType::IntrinsicOp);
   REQUIRE(local.evaluate()[0, 3] == 3);
 
   circle.rotate_z(std::numbers::pi / 2).scale(2);
@@ -265,7 +264,7 @@ TEST_CASE("Literal transform authoring retains expression products",
 TEST_CASE("Parent transforms remain expression dependencies",
           "[smodel][capability][parenting]") {
   auto parent = std::make_shared<Circle>();
-  auto child = std::make_shared<Square>();
+  auto child = std::make_shared<Group>();
   auto grandchild = std::make_shared<TypstObj>();
   math::Param<double> parent_x{10};
   parent->translate(parent_x, 0, 0).rotate_z(std::numbers::pi / 2);
@@ -311,7 +310,7 @@ TEST_CASE("Captured capabilities own their expressions, not their objects",
   {
     auto parent = std::make_shared<Circle>();
     parent_lifetime = parent;
-    Square child;
+    Group child;
     child.set_parent(parent);
     parent->translate(x, 0, 0);
     parent.reset();
@@ -339,7 +338,7 @@ TEST_CASE("Transforms skip parents without a transform capability",
   auto second_group = std::make_shared<Environment>();
   first_group->set_parent(parent);
   second_group->set_parent(first_group);
-  auto child = std::make_shared<Square>();
+  auto child = std::make_shared<Group>();
   child->translate(3, 0, 0).set_parent(second_group);
 
   const auto frames = *child->get_capability<Transform>();
@@ -478,7 +477,7 @@ TEST_CASE("Transform frames remain available when a parent has zero scale",
           "[smodel][capability][transform]") {
   auto parent = std::make_shared<Circle>();
   parent->scale(0);
-  Square child;
+  Group child;
   child.set_parent(parent).translate(1, 2, 3);
   const auto frames = *child.get_capability<Transform>();
   REQUIRE(frames.local_transform().evaluate()[0, 3] == 1);

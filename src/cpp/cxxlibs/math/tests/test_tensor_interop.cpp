@@ -13,6 +13,8 @@ import math;
 // No using-directive here: tensor and view operations must work through ADL.
 namespace {
 struct IntRankMatrix {
+  using value_type = double;
+  using extents_type = std::dextents<int, 2>;
   static constexpr int rank() { return 2; }
   int extent(std::size_t) const { return 2; }
   double operator[](std::size_t row, std::size_t col) const {
@@ -38,14 +40,6 @@ struct BorrowingAccessor {
   data_handle_type offset(data_handle_type data, std::size_t i) const {
     return data + i;
   }
-};
-
-struct ProxyReader {
-  const float *data;
-  using element_type = const float;
-  static constexpr std::size_t rank() { return 1; }
-  std::size_t extent(std::size_t) const { return 2; }
-  BorrowedFloat operator[](std::size_t i) const { return {data + i}; }
 };
 
 template <typename A, typename B>
@@ -118,14 +112,9 @@ TEST_CASE("Lazy reader snapshots materialize borrowing proxies",
     REQUIRE(expression.evaluate()[1] == 20.f);
   };
 
-  SECTION("mdspan exposes a value_type") {
-    using View = std::mdspan<const float, std::extents<std::size_t, 2>,
-                             std::layout_right, BorrowingAccessor>;
-    check_snapshot(View{values.get()});
-  }
-  SECTION("custom readers can declare just element_type") {
-    check_snapshot(ProxyReader{values.get()});
-  }
+  using View = std::mdspan<const float, std::extents<std::size_t, 2>,
+                           std::layout_right, BorrowingAccessor>;
+  check_snapshot(View{values.get()});
 }
 
 TEST_CASE("Brace factories convert ordinary scalar entries eagerly",

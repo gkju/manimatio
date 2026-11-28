@@ -6,7 +6,7 @@ module;
 
 export module gfx:image;
 import math;
-export import :color;
+import :color;
 
 export namespace gfx {
 
@@ -35,55 +35,21 @@ struct Framebuffer {
   static constexpr ColorEncoding encoding = Encoding;
   using color_type = Color<Encoding, Channel>;
 
-  class PixelReference {
-    Channel *first_channel;
-    std::size_t channel_stride;
-
-  public:
-    PixelReference(Channel *first_channel, std::size_t channel_stride)
-        : first_channel(first_channel), channel_stride(channel_stride) {}
-    PixelReference(const PixelReference &) = default;
-    // std::swap's temporary would still refer to the first pixel. Its first write
-    // would overwrite that saved value and leave both pixels with the same color.
-    PixelReference(PixelReference &&) = delete;
-
-    Channel &operator[](std::size_t channel) const {
-      return first_channel[channel * channel_stride];
-    }
-    operator color_type() const {
-      return {(*this)[0], (*this)[1], (*this)[2], (*this)[3]};
-    }
-    PixelReference &operator=(const color_type &color) {
-      for (std::size_t channel = 0; channel < 4; ++channel)
-        (*this)[channel] = color[channel];
-      return *this;
-    }
-    PixelReference &operator=(const PixelReference &other) {
-      return *this = static_cast<color_type>(other);
-    }
-    friend void swap(const PixelReference &left,
-                     const PixelReference &right) noexcept {
-      for (std::size_t channel = 0; channel < 4; ++channel)
-        std::swap(left[channel], right[channel]);
-    }
-    friend void swap(PixelReference &left, PixelReference &right) noexcept {
-      swap(std::as_const(left), std::as_const(right));
-    }
-  };
-
   Framebuffer() = default;
   Framebuffer(std::size_t width, std::size_t height) : pixels(height, width) {}
 
   std::size_t height() const noexcept { return pixels.extent(0); }
   std::size_t width() const noexcept { return pixels.extent(1); }
 
-  const color_type operator[](std::size_t row, std::size_t column) const & {
+  // Reads copy the pixel. Const prevents writes that would only change that temporary.
+  const color_type operator[](std::size_t row, std::size_t column) const {
     return {pixels[row, column, 0], pixels[row, column, 1],
             pixels[row, column, 2], pixels[row, column, 3]};
   }
-  PixelReference operator[](std::size_t row, std::size_t column) & {
-    auto view = pixels.view();
-    return {&view[row, column, 0], view.stride(2)};
+  // Takes only this buffer's encoding: other colors need an explicit conversion first.
+  void set(std::size_t row, std::size_t column, const color_type &color) {
+    for (std::size_t channel = 0; channel < 4; ++channel)
+      pixels[row, column, channel] = color[channel];
   }
 
   Image<Encoding, Channel> freeze() && {

@@ -2,41 +2,24 @@
 //! Distances are in pixels, negative inside and positive outside.
 //! Coverage stays floating-point; colors never cross this interface.
 
-pub type Float = f32;
-
-pub struct EsdtCoreResult {
-    pub sdf: Vec<Float>,
-    pub xo: Vec<Float>,
-    pub yo: Vec<Float>,
+// Subpixel offsets from each pixel toward the nearest point of the shape; zero where coverage
+// is full. color_sources follows them from transparent pixels back to the outline.
+pub struct OuterOffsets {
+    pub xo: Vec<f32>,
+    pub yo: Vec<f32>,
 }
 
-pub fn compute_esdt_core(width: usize, height: usize, data: &[Float]) -> EsdtCoreResult {
+pub fn signed_distances(width: usize, height: usize, data: &[f32], sdf: &mut [f32]) -> OuterOffsets {
     let np = width * height;
-    let mut xo = vec![0.0 as Float; np];
-    let mut yo = vec![0.0 as Float; np];
-    let mut xi = vec![0.0 as Float; np];
-    let mut yi = vec![0.0 as Float; np];
-    
-    let mut outer = vec![true; np];
-    let mut inner = vec![false; np];
+    let mut xo = vec![0.0; np];
+    let mut yo = vec![0.0; np];
+    let mut xi = vec![0.0; np];
+    let mut yi = vec![0.0; np];
 
-    for y in 0..height {
-        for x in 0..width {
-            let a = data[y * width + x];
-            if a == 0.0 { continue; }
-            
-            let i = y * width + x;
-            if a >= 1.0 {
-                outer[i] = false;
-                inner[i] = true;
-            } else {
-                outer[i] = false;
-                inner[i] = false;
-            }
-        }
-    }
+    let mut outer: Vec<bool> = data.iter().map(|&a| a == 0.0).collect();
+    let mut inner: Vec<bool> = data.iter().map(|&a| a >= 1.0).collect();
 
-    let get_data = |x: isize, y: isize| -> Float {
+    let get_data = |x: isize, y: isize| -> f32 {
         if x >= 0 && (x as usize) < width && y >= 0 && (y as usize) < height {
             data[y as usize * width + x as usize]
         } else {
@@ -44,9 +27,9 @@ pub fn compute_esdt_core(width: usize, height: usize, data: &[Float]) -> EsdtCor
         }
     };
 
-    let is_solid = |v: Float| v <= 0.0 || v >= 1.0;
-    let is_black = |v: Float| v <= 0.0;
-    let is_white = |v: Float| v >= 1.0;
+    let is_solid = |v: f32| v <= 0.0 || v >= 1.0;
+    let is_black = |v: f32| v <= 0.0;
+    let is_white = |v: f32| v >= 1.0;
 
     for y in 0..(height as isize) {
         for x in 0..(width as isize) {
@@ -65,8 +48,8 @@ pub fn compute_esdt_core(width: usize, height: usize, data: &[Float]) -> EsdtCor
                 let tt = (tl + t * 2.0 + tr) / 4.0;
                 let bb = (bl + b * 2.0 + br) / 4.0;
 
-                let min = [l, r, t, b, tl, tr, bl, br].into_iter().fold(Float::INFINITY, |a, b| a.min(b));
-                let max = [l, r, t, b, tl, tr, bl, br].into_iter().fold(Float::NEG_INFINITY, |a, b| a.max(b));
+                let min = [l, r, t, b, tl, tr, bl, br].into_iter().fold(f32::INFINITY, |a, b| a.min(b));
+                let max = [l, r, t, b, tl, tr, bl, br].into_iter().fold(f32::NEG_INFINITY, |a, b| a.max(b));
 
                 if min > 0.0 {
                     inner[j] = true;
@@ -136,29 +119,25 @@ pub fn compute_esdt_core(width: usize, height: usize, data: &[Float]) -> EsdtCor
         }
     }
 
-    esdt(&mut outer, &mut xo, &mut yo, width, height);
-    esdt(&mut inner, &mut xi, &mut yi, width, height);
+    let mut scratch = Esdt1dScratch::new(width.max(height));
+    esdt(&mut outer, &mut xo, &mut yo, width, height, &mut scratch);
+    esdt(&mut inner, &mut xi, &mut yi, width, height, &mut scratch);
 
-    let mut out = vec![0.0; np];
     for i in 0..np {
         let outer_d = ((xo[i] * xo[i] + yo[i] * yo[i]).sqrt() - 0.5).max(0.0);
         let inner_d = ((xi[i] * xi[i] + yi[i] * yi[i]).sqrt() - 0.5).max(0.0);
-        out[i] = if outer_d >= inner_d { outer_d } else { -inner_d };
+        sdf[i] = if outer_d >= inner_d { outer_d } else { -inner_d };
     }
-    
-    EsdtCoreResult { sdf: out, xo, yo }
+
+    OuterOffsets { xo, yo }
 }
 
-pub fn compute_sdf(width: usize, height: usize, data: &[Float]) -> Vec<Float> {
-    compute_esdt_core(width, height, data).sdf
-}
-
-#[derive(Debug)]
+// Each line writes every entry before reading it, so one scratch serves all lines of both passes.
 struct Esdt1dScratch {
-    f: Vec<Float>,
-    z: Vec<Float>,     // length + 1
-    b: Vec<Float>,
-    t: Vec<Float>,
+    f: Vec<f32>,
+    z: Vec<f32>,     // length + 1
+    b: Vec<f32>,
+    t: Vec<f32>,
     v: Vec<usize>,
 }
 
@@ -172,36 +151,16 @@ impl Esdt1dScratch {
             v: vec![0; max_len],
         }
     }
-
-    #[inline]
-    fn ensure_capacity(&mut self, max_len: usize) {
-        if self.f.len() < max_len {
-            self.f.resize(max_len, 0.0);
-            self.b.resize(max_len, 0.0);
-            self.t.resize(max_len, 0.0);
-            self.v.resize(max_len, 0);
-        }
-        if self.z.len() < max_len + 1 {
-            self.z.resize(max_len + 1, 0.0);
-        }
-    }
 }
 
-fn esdt(mask: &mut [bool], xs: &mut [Float], ys: &mut [Float], w: usize, h: usize) {
-    let mut scratch = Esdt1dScratch::new(w.max(h));
-    esdt_with_scratch(mask, xs, ys, w, h, &mut scratch);
-}
-
-fn esdt_with_scratch(
+fn esdt(
     mask: &mut [bool],
-    xs: &mut [Float],
-    ys: &mut [Float],
+    xs: &mut [f32],
+    ys: &mut [f32],
     w: usize,
     h: usize,
     scratch: &mut Esdt1dScratch,
 ) {
-    scratch.ensure_capacity(w.max(h));
-
     for x in 0..w {
         esdt1d(mask, ys, xs, x, w, h, scratch);
     }
@@ -212,14 +171,14 @@ fn esdt_with_scratch(
 
 fn esdt1d(
     mask: &mut [bool],
-    xs: &mut [Float],
-    ys: &mut [Float],
+    xs: &mut [f32],
+    ys: &mut [f32],
     offset: usize,
     stride: usize,
     length: usize,
     scratch: &mut Esdt1dScratch,
 ) {
-    let inf = 1e10 as Float;
+    let inf = 1e10_f32;
 
     // Reuse only the prefix we need for this line
     let (f, z, b, t, v) = (
@@ -247,7 +206,7 @@ fn esdt1d(
         f[q] = fq;
         t[q] = dy;
 
-        let qs = (q as Float) + dx;
+        let qs = (q as f32) + dx;
         let q2 = qs * qs;
         b[q] = qs;
 
@@ -272,14 +231,14 @@ fn esdt1d(
 
     k = 0;
     for q in 0..length {
-        while z[k + 1] < (q as Float) {
+        while z[k + 1] < (q as f32) {
             k += 1;
         }
 
         let r = v[k];
         let rs = b[r];
         let dy = t[r];
-        let rq = rs - (q as Float);
+        let rq = rs - (q as f32);
 
         let o = offset + q * stride;
         xs[o] = rq;
@@ -296,9 +255,10 @@ fn esdt1d(
 pub fn color_sources(
     width: usize,
     height: usize,
-    alpha: &[Float],
-    core: &EsdtCoreResult,
-) -> Vec<usize> {
+    alpha: &[f32],
+    offsets: &OuterOffsets,
+    sources: &mut [usize],
+) {
     let mut seeds: Vec<usize> = alpha
         .iter()
         .enumerate()
@@ -312,24 +272,22 @@ pub fn color_sources(
     for column in 0..width {
         fill_seed_line(&mut seeds, column, width, height);
     }
-    let mut sources = seeds.clone();
     for row in 0..height {
         for column in 0..width {
             let i = row * width + column;
-            if alpha[i] > 0.0 {
-                sources[i] = i;
+            sources[i] = if alpha[i] > 0.0 {
+                i
             } else {
-                let x = (column as Float + core.xo[i])
+                let x = (column as f32 + offsets.xo[i])
                     .round()
-                    .clamp(0.0, (width - 1) as Float) as usize;
-                let y = (row as Float + core.yo[i])
+                    .clamp(0.0, (width - 1) as f32) as usize;
+                let y = (row as f32 + offsets.yo[i])
                     .round()
-                    .clamp(0.0, (height - 1) as Float) as usize;
-                sources[i] = seeds[y * width + x];
-            }
+                    .clamp(0.0, (height - 1) as f32) as usize;
+                seeds[y * width + x]
+            };
         }
     }
-    sources
 }
 
 fn fill_seed_line(seeds: &mut [usize], offset: usize, stride: usize, length: usize) {

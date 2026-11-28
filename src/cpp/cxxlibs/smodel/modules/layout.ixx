@@ -8,7 +8,7 @@ module;
 
 export module smodel:layout;
 import math;
-export import :spatial;
+import :spatial;
 
 export namespace smodel {
 
@@ -50,50 +50,36 @@ struct Layout {
 
 namespace smodel::detail {
 
+// Negative extents would mirror the anchors.
 void check_rect(const Rect &rect) {
-  for (auto axis : {0, 1})
-    if (!std::isfinite(rect.center[axis]) || !std::isfinite(rect.size[axis]) ||
-        rect.size[axis] < 0)
-      throw std::invalid_argument(
-          "Layout bounds must be finite and nonnegative");
+  if (!is_finite(rect) || rect.size[0] < 0 || rect.size[1] < 0)
+    throw std::invalid_argument("Layout bounds must be finite and nonnegative");
 }
 
+// The one scale invariant. Fitting a zero, infinite or NaN dimension gives a ratio
+// that fails it, so the fits need no checks of their own.
 double checked_scale(double factor) {
   if (!std::isfinite(factor) || factor <= 0)
     throw std::invalid_argument("Layout scale must be finite and positive");
   return factor;
 }
 
-double fit_scale(double source, double target) {
-  if (!(source > 0) || !std::isfinite(source))
-    throw std::invalid_argument(
-        "Cannot fit a zero or invalid content dimension");
-  return checked_scale(target / source);
+double scale_to_width(const Rect &content, double width) {
+  return checked_scale(width / content.size[0]);
+}
+
+double scale_to_height(const Rect &content, double height) {
+  return checked_scale(height / content.size[1]);
+}
+
+double scale_to_fit(const Rect &content, const Rect &target) {
+  return std::min(scale_to_width(content, target.size[0]),
+                  scale_to_height(content, target.size[1]));
 }
 
 } // namespace smodel::detail
 
 export namespace smodel {
-
-inline double scale_to_width(const Rect &content, double width) {
-  return detail::fit_scale(content.size[0], width);
-}
-
-inline double scale_to_height(const Rect &content, double height) {
-  return detail::fit_scale(content.size[1], height);
-}
-
-inline double scale_to_fit(const Rect &content, const Rect &target) {
-  detail::check_rect(content);
-  detail::check_rect(target);
-  // A line constrains scale only along its nonzero dimension.
-  if (content.size[0] == 0)
-    return scale_to_height(content, target.size[1]);
-  if (content.size[1] == 0)
-    return scale_to_width(content, target.size[0]);
-  return std::min(scale_to_width(content, target.size[0]),
-                  scale_to_height(content, target.size[1]));
-}
 
 // Preserve native content coordinates; fitting changes only its placement.
 inline Frame place(const Rect &content, const Frame &target,
@@ -106,11 +92,11 @@ inline Frame place(const Rect &content, const Frame &target,
         if constexpr (std::is_same_v<Sizing, UniformScale>)
           return detail::checked_scale(sizing.factor);
         else if constexpr (std::is_same_v<Sizing, FitWidth>)
-          return scale_to_width(content, sizing.width);
+          return detail::scale_to_width(content, sizing.width);
         else if constexpr (std::is_same_v<Sizing, FitHeight>)
-          return scale_to_height(content, sizing.height);
+          return detail::scale_to_height(content, sizing.height);
         else
-          return scale_to_fit(content, target.rect);
+          return detail::scale_to_fit(content, target.rect);
       },
       layout.sizing);
   const auto source_anchor = anchor_point(content, layout.source);
@@ -118,6 +104,8 @@ inline Frame place(const Rect &content, const Frame &target,
   const math::Vec3 translation{
       {target_anchor[0] + layout.offset[0] - scale * source_anchor[0],
        target_anchor[1] + layout.offset[1] - scale * source_anchor[1], 0}};
+  // Render checks only the authored placement of a drawing, so the layout's own
+  // translation must be finite here.
   if (!std::isfinite(translation[0]) || !std::isfinite(translation[1]))
     throw std::invalid_argument("Layout anchors and offsets must be finite");
   return {content, target.transform * Transform::translation(translation) *

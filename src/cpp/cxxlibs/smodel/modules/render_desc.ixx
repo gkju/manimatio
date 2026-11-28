@@ -2,6 +2,7 @@ module;
 
 #include <cstddef>
 #include <optional>
+#include <stduuid/uuid.h>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -9,38 +10,37 @@ module;
 
 export module smodel:render_desc;
 
-export import math;
 import gfx;
+import math;
 import :sobj;
 import :spatial;
 import :layout;
 
 export namespace smodel {
-// Exact gives the signed distance to the nearest surface in local units.
-// An estimate may overstep the surface.
-enum class SDFKind { Estimate, Exact };
-
+// The field is negative inside, in local units, and |expr| never exceeds the distance to the
+// surface: the renderer steps by |expr|. A field whose gradient can reach L > 1 divides by L.
+//
+// The renderer writes x, y and z for every sample and re-evaluates expr, so it mutates this
+// description's graph: frames that share a field must render one at a time.
 struct SdfRenderDesc {
   math::Expr<double> expr;
-  SDFKind kind;
   // The renderer sets these to the sample position in the object's local coordinates.
   math::Param<double> x, y, z;
   // Material index at the hit point. Omit to use slot zero.
   std::optional<math::Expr<std::size_t>> material_slot;
 
-  SdfRenderDesc(math::Expr<double> expr, SDFKind kind, math::Param<double> x, math::Param<double> y,
+  SdfRenderDesc(math::Expr<double> expr, math::Param<double> x, math::Param<double> y,
                 math::Param<double> z, std::optional<math::Expr<std::size_t>> material_slot = {})
-      : expr(std::move(expr)), kind(kind), x(std::move(x)), y(std::move(y)), z(std::move(z)),
+      : expr(std::move(expr)), x(std::move(x)), y(std::move(y)), z(std::move(z)),
         material_slot(std::move(material_slot)) {}
 };
 
 // Call distance once to build the expression from local x, y and z.
-template <typename F>
-SdfRenderDesc make_sdf(F &&distance, SDFKind kind = SDFKind::Estimate) {
+template <typename F> SdfRenderDesc make_sdf(F &&distance) {
   math::Param<double> x, y, z;
   auto expr = std::forward<F>(distance)(
       math::Expr<double>{x}, math::Expr<double>{y}, math::Expr<double>{z});
-  return {std::move(expr), kind, std::move(x), std::move(y), std::move(z)};
+  return {std::move(expr), std::move(x), std::move(y), std::move(z)};
 }
 
 struct SphereDesc {
@@ -48,11 +48,9 @@ struct SphereDesc {
 };
 
 inline SdfRenderDesc to_sdf(const SphereDesc &sphere) {
-  return make_sdf(
-      [&](const auto &x, const auto &y, const auto &z) {
-        return math::hypot(math::hypot(x, y), z) - sphere.radius;
-      },
-      SDFKind::Exact);
+  return make_sdf([&](const auto &x, const auto &y, const auto &z) {
+    return math::hypot(math::hypot(x, y), z) - sphere.radius;
+  });
 }
 
 // A finite surface in the object's local XY plane.
@@ -71,7 +69,7 @@ struct TypstDesc {
   Layout layout;
 };
 
-using render_desc_t =
+using SurfaceGeometry =
     std::variant<SdfRenderDesc, SphereDesc, RectangleDesc, DiskDesc, TypstDesc>;
 using SceneColor = gfx::Color<gfx::encodings::ACEScg>;
 
@@ -84,7 +82,7 @@ struct Emission {
 using Material = std::variant<Diffuse, Emission>;
 
 struct SurfaceDesc {
-  render_desc_t geometry;
+  SurfaceGeometry geometry;
   std::vector<Material> materials{Diffuse{}};
 };
 
@@ -93,7 +91,13 @@ struct PointLightDesc {
   math::Expr<SceneColor> intensity{SceneColor{1, 1, 1}};
 };
 
-using RenderDescription = std::variant<SurfaceDesc, PointLightDesc>;
+struct PlacedSurfaceDesc {
+  uuids::uuid id;
+  math::Expr<Transform> placement;
+  SurfaceDesc surface;
+};
+
+using RenderDescription = std::variant<SurfaceDesc, PointLightDesc, std::vector<PlacedSurfaceDesc>>;
 template <> struct CapabilityTraits<RenderDescription> {
   using value_type = RenderDescription;
   static constexpr std::string_view name = "smodel.render_description";

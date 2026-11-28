@@ -1,4 +1,4 @@
-# Set the default preset used for local dev
+# Recipes use this preset; override it per call, e.g. `just preset=nix-release snippet render sdf`
 preset := "nix-dev"
 build_dir := "build/" + preset
 
@@ -10,28 +10,28 @@ default:
 build:
     cmake --build --preset {{preset}}
 
+# Configure and build the cross-language ThinLTO release
 release:
+    cmake --preset nix-release-lto
     cmake --build --preset nix-release-lto
 
-# Build and run all unit tests
+# Build and run all unit tests; JUnit and the log land in the build directory
+[positional-arguments]
 test *args:
     cmake --build --preset {{preset}} --target tests
-    ctest --test-dir {{build_dir}} --output-on-failure {{args}}
-    
-test-ci *args:
-    cmake --build --preset {{preset}} --target tests
-    mkdir -p {{build_dir}}/test-results
-    ctest --preset {{preset}} {{args}}
-# Build and run a specific module's test (e.g., `just test-mod math`)
-test-mod module:
+    ctest --preset {{preset}} "$@"
+
+# Build and run one library's tests; extra arguments are Catch2 filters (e.g. `just test-mod math "[tensor]"`)
+[positional-arguments]
+test-mod module *args:
     cmake --build --preset {{preset}} --target test_cxxlib_{{module}}
-    ctest --test-dir {{build_dir}} -R "test_cxxlib_{{module}}" --output-on-failure
+    shift; ./{{build_dir}}/tests/test_cxxlib_{{module}} "$@"
 
 # Build all snippets
 snippets:
     cmake --build --preset {{preset}} --target snippets
 
-# Build and run a specific snippet (e.g., `just snippet math test`)
+# Build and run a specific snippet (e.g., `just snippet render sdf`)
 snippet module name:
     cmake --build --preset {{preset}} --target snippet_cxxlib_{{module}}_{{name}}
     ./{{build_dir}}/snippets/snippet_cxxlib_{{module}}_{{name}}
@@ -41,20 +41,23 @@ cuda-dot:
     cmake --preset {{preset}} -DENABLE_CUDA_EXT=ON
     cmake --build --preset {{preset}} --target run_cuda_dot
 
-# Reconfigure the CMake project
-reconfigure:
-    cmake --preset {{preset}}
+# Reconfigure the CMake project; extra arguments go to cmake
+[positional-arguments]
+reconfigure *args:
+    cmake --preset {{preset}} "$@"
 
 # Clean the build directory
 clean:
     rm -rf {{build_dir}}
 
+# Regenerate clangd's module maps without compiling; render's collation covers every library it links
 modules-refresh:
-      ninja -C {{build_dir}} build.ninja
-      ninja -C {{build_dir}} CMakeFiles/cxxlibs.dir/CXX.dd
+    ninja -C {{build_dir}} build.ninja
+    ninja -C {{build_dir}} cxxlib_render/CMakeFiles/cxxlib_render.dir/CXX.dd
 
+# Build every library's modules, so clangd finds current BMIs
 modules-build:
-    cmake --build --preset {{preset}} --target cxxlibs
+    cmake --build --preset {{preset}} --target cxxlib_render
 
 watch-modules:
-    watchexec --watch src/cpp/cxxlibs --exts ixx,cppm,mpp,h,hpp --debounce 500ms --restart -- just modules-build
+    watchexec --watch src/cpp/cxxlibs --exts ixx,hpp --debounce 500ms --restart -- just modules-build

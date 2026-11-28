@@ -83,14 +83,11 @@ public:
 
     Position &operator=(const math::Expr<math::Vec3> &xyz) {
       for (std::size_t axis = 0; axis < 3; ++axis)
-        axes_[axis] = math::make_intrinsic<math::IntrinsicOpType::ElementAt>(xyz, axis);
+        axes_[axis] = math::element(xyz, axis);
       return *this;
     }
     operator math::Expr<math::Vec3>() const {
-      using Construct = math::Intrinsic<math::IntrinsicOpType::TensorConstruct,
-                                        math::Vec3(double, double, double)>;
-      return math::make_intrinsic(Construct{math::Vec3::Shape{}}, axes_[0],
-                                  axes_[1], axes_[2]);
+      return math::construct<math::Vec3>(axes_[0], axes_[1], axes_[2]);
     }
   };
 
@@ -98,7 +95,6 @@ public:
 
 private:
   using Matrix = math::Matrix4x4;
-  using Op = math::IntrinsicOpType;
 
   struct Placement {
     math::Expr<Transform> transform;
@@ -128,10 +124,10 @@ private:
         coordinate = coordinate.get_node() == origin->cartesian[axis].get_node() ? origin->numerator[axis]
                                                                                  : coordinate * origin->w;
       }
-      matrix = math::make_intrinsic<Op::WithElement>(matrix, coordinate, axis, 3uz);
+      matrix = math::with_element(matrix, coordinate, axis, 3uz);
     }
     if (homogeneous_origin_)
-      matrix = math::make_intrinsic<Op::WithElement>(matrix, homogeneous_origin_->w, 3uz, 3uz);
+      matrix = math::with_element(matrix, homogeneous_origin_->w, 3uz, 3uz);
     cached_ = Placement{math::cast<Transform>(matrix), position};
     return cached_->transform;
   }
@@ -141,11 +137,11 @@ private:
     if (origin) {
       // A parent-space translation also changes the basis if the bottom row has
       // a perspective term. An animated matrix can switch between both forms.
-      auto bottom = [&](std::size_t col) { return math::make_intrinsic<Op::ElementAt>(basis_, 3uz, col); };
+      auto bottom = [&](std::size_t col) { return math::element(basis_, 3uz, col); };
       const auto perspective = math::hypot(math::hypot(bottom(0), bottom(1)), bottom(2));
       const auto translation = Transform::translation(offset[0], offset[1], offset[2]);
       const auto translated = math::matmul(detail::transform_matrix(translation), basis_);
-      basis_ = math::make_intrinsic<Op::Select>(math::cast<bool>(perspective), translated, basis_);
+      basis_ = math::select(math::cast<bool>(perspective), translated, basis_);
     }
     for (std::size_t axis = 0; axis < 3; ++axis) {
       if (origin && position[axis].get_node() == origin->cartesian[axis].get_node()) {
@@ -207,13 +203,13 @@ public:
   Self &set_transform(this Self &self, math::Expr<Transform> transform) {
     const auto matrix = detail::transform_matrix(transform);
     auto basis = matrix;
-    HomogeneousOrigin origin{math::make_intrinsic<Op::ElementAt>(matrix, 3uz, 3uz), {}, {}};
+    HomogeneousOrigin origin{math::element(matrix, 3uz, 3uz), {}, {}};
     for (std::size_t axis = 0; axis < 3; ++axis) {
-      origin.numerator[axis] = math::make_intrinsic<Op::ElementAt>(matrix, axis, 3uz);
+      origin.numerator[axis] = math::element(matrix, axis, 3uz);
       origin.cartesian[axis] = origin.numerator[axis] / origin.w;
     }
     for (std::size_t row = 0; row < 4; ++row)
-      basis = math::make_intrinsic<Op::WithElement>(basis, 0., row, 3uz);
+      basis = math::with_element(basis, 0., row, 3uz);
     self.basis_ = std::move(basis);
     self.position = origin.cartesian;
     self.homogeneous_origin_ = std::move(origin);

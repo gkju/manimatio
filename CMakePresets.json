@@ -2,95 +2,60 @@
   "version": 6,
   "cmakeMinimumRequired": {
     "major": 3,
-    "minor": 28,
+    "minor": 29,
     "patch": 0
   },
-  "testPresets": [
-    {
-      "name": "nix-dev",
-      "displayName": "Nix Dev Tests",
-      "configurePreset": "nix-dev",
-      "output": {
-        "shortProgress": true,
-        "outputOnFailure": true,
-        "verbosity": "verbose",
-        "outputLogFile": "${sourceDir}/build/nix-dev/test-results/ctest.log",
-        "outputJUnitFile": "${sourceDir}/build/nix-dev/test-results/ctest.xml",
-        "maxFailedTestOutputSize": 262144,
-        "maxPassedTestOutputSize": 32768,
-        "testOutputTruncation": "tail"
-      }
-    }
-  ],
   "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "environment": {
+        "VCPKG_ROOT": "${sourceDir}/vcpkg"
+      },
+      "toolchainFile": "${sourceDir}/vcpkg/scripts/buildsystems/vcpkg.cmake"
+    },
+    {
+      "name": "lto",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ENABLE_LTO": "ON"
+      }
+    },
+    {
+      "name": "nix",
+      "hidden": true,
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS": "$env{WRAPPED_CLANG_SCAN_DEPS}",
+        "CMAKE_LINKER_TYPE": "MOLD"
+      }
+    },
     {
       "name": "dev",
       "displayName": "Dev (native toolchain, Ninja, vcpkg)",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/dev",
+      "inherits": "base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/vcpkg/scripts/buildsystems/vcpkg.cmake",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "ENABLE_LTO": "OFF"
+        "CMAKE_BUILD_TYPE": "Debug"
       }
     },
     {
       "name": "release",
       "displayName": "Release (native toolchain, vcpkg)",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/release",
+      "inherits": "base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/vcpkg/scripts/buildsystems/vcpkg.cmake",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "ENABLE_LTO": "OFF"
+        "CMAKE_BUILD_TYPE": "Release"
       }
     },
     {
       "name": "release-lto",
-      "displayName": "Release + cross-language ThinLTO (clang+lld recommended)",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/release-lto",
+      "displayName": "Release + cross-language ThinLTO (clang)",
+      "inherits": ["lto", "base"],
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/vcpkg/scripts/buildsystems/vcpkg.cmake",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "ENABLE_LTO": "ON",
-        "CMAKE_C_COMPILER": "clang",
-        "CMAKE_CXX_COMPILER": "clang++"
-      }
-    },
-    {
-      "name": "nix-dev",
-      "displayName": "Nix Dev",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/nix-dev",
-      "environment": {
-        "VCPKG_ROOT": "${sourceDir}/vcpkg"
-      },
-      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "ENABLE_LTO": "OFF",
-        "CMAKE_C_COMPILER": "clang",
-        "CMAKE_CXX_COMPILER": "clang++"
-      }
-    },
-    {
-      "name": "nix-release-lto",
-      "displayName": "Nix Release + cross-language ThinLTO",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/nix-release-lto",
-      "environment": {
-        "VCPKG_ROOT": "${sourceDir}/vcpkg"
-      },
-      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "ENABLE_LTO": "ON",
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++"
       }
@@ -98,15 +63,32 @@
     {
       "name": "docker-release-lto",
       "displayName": "Docker Release + cross-language ThinLTO",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/docker-release-lto",
+      "inherits": "release-lto"
+    },
+    {
+      "name": "nix-dev",
+      "displayName": "Nix Dev",
+      "inherits": "nix",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/vcpkg/scripts/buildsystems/vcpkg.cmake",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "ENABLE_LTO": "ON",
-        "CMAKE_C_COMPILER": "clang",
-        "CMAKE_CXX_COMPILER": "clang++"
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "nix-release",
+      "displayName": "Nix Release (optimised, with debug info)",
+      "inherits": "nix",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "nix-release-lto",
+      "displayName": "Nix Release + cross-language ThinLTO",
+      "description": "lld runs ThinLTO itself, unlike mold, which needs the LLVMgold plugin. The shell's lld is not Nix-wrapped, so it records no rpath to libc++, and libc++ is linked statically instead.",
+      "inherits": ["lto", "nix"],
+      "cacheVariables": {
+        "CMAKE_LINKER_TYPE": "LLD",
+        "CMAKE_EXE_LINKER_FLAGS": "-static-libstdc++"
       }
     },
     {
@@ -118,33 +100,36 @@
     }
   ],
   "buildPresets": [
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "release-lto", "configurePreset": "release-lto" },
+    { "name": "docker-release-lto", "configurePreset": "docker-release-lto" },
+    { "name": "nix-dev", "configurePreset": "nix-dev" },
+    { "name": "nix-release", "configurePreset": "nix-release" },
+    { "name": "nix-release-lto", "configurePreset": "nix-release-lto" },
+    { "name": "windows", "configurePreset": "windows" }
+  ],
+  "testPresets": [
     {
-      "name": "dev",
-      "configurePreset": "dev"
+      "name": "test-base",
+      "hidden": true,
+      "output": {
+        "shortProgress": true,
+        "outputOnFailure": true,
+        "verbosity": "verbose",
+        "outputLogFile": "${sourceDir}/build/${presetName}/ctest.log",
+        "outputJUnitFile": "${sourceDir}/build/${presetName}/ctest.xml",
+        "maxFailedTestOutputSize": 262144,
+        "maxPassedTestOutputSize": 32768,
+        "testOutputTruncation": "tail"
+      }
     },
-    {
-      "name": "release",
-      "configurePreset": "release"
-    },
-    {
-      "name": "release-lto",
-      "configurePreset": "release-lto"
-    },
-    {
-      "name": "nix-dev",
-      "configurePreset": "nix-dev"
-    },
-    {
-      "name": "nix-release-lto",
-      "configurePreset": "nix-release-lto"
-    },
-    {
-      "name": "docker-release-lto",
-      "configurePreset": "docker-release-lto"
-    },
-    {
-      "name": "windows",
-      "configurePreset": "windows"
-    }
+    { "name": "dev", "inherits": "test-base", "configurePreset": "dev" },
+    { "name": "release", "inherits": "test-base", "configurePreset": "release" },
+    { "name": "release-lto", "inherits": "test-base", "configurePreset": "release-lto" },
+    { "name": "docker-release-lto", "inherits": "test-base", "configurePreset": "docker-release-lto" },
+    { "name": "nix-dev", "inherits": "test-base", "configurePreset": "nix-dev" },
+    { "name": "nix-release", "inherits": "test-base", "configurePreset": "nix-release" },
+    { "name": "nix-release-lto", "inherits": "test-base", "configurePreset": "nix-release-lto" }
   ]
 }

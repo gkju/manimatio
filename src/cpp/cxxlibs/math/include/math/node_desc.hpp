@@ -16,13 +16,6 @@
 // These host types contain STL objects and require a matching C++ ABI.
 // Kernel launchers exchange buffers through cuda_ext.h instead.
 namespace math {
-enum class NodeType : std::uint32_t {
-  Constant,
-  Param,
-  Var,
-  IntrinsicOp,
-  OpaqueFunc
-};
 enum class ScalarKind : std::uint32_t {
   Bool,
   I8,
@@ -170,7 +163,8 @@ enum class IntrinsicOpType : std::uint32_t {
   Hypot,
   ElementAt,
   WithElement,
-  Select
+  Select,
+  Less
 };
 
 constexpr std::string_view intrinsic_name(IntrinsicOpType op) {
@@ -211,6 +205,8 @@ constexpr std::string_view intrinsic_name(IntrinsicOpType op) {
     return "WithElement";
   case IntrinsicOpType::Select:
     return "Select";
+  case IntrinsicOpType::Less:
+    return "Less";
   case IntrinsicOpType::Abs:
     return "Abs";
   case IntrinsicOpType::Pow:

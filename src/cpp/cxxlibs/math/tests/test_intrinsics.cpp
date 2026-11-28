@@ -136,6 +136,16 @@ template <Op Operation, typename R, typename... A>
 concept DefaultIntrinsic = requires(const A &...values) {
   math::make_intrinsic<Operation, R>(values...);
 };
+template <typename A, typename B>
+concept Selectable = requires(const math::Expr<bool> &condition, const A &yes, const B &no) {
+  math::select(condition, yes, no);
+};
+template <typename F, typename... A>
+concept Applicable = requires(F function, const A &...args) { math::apply(function, args...); };
+template <typename A, typename... I>
+concept HasElement = requires(const A &value, const I &...indices) { math::element(value, indices...); };
+template <typename R, typename... V>
+concept Constructible = requires(const V &...values) { math::construct<R>(values...); };
 
 auto walk(const std::shared_ptr<const math::GraphNode> &root) {
   std::vector<std::shared_ptr<const math::GraphNode>> nodes{root};
@@ -152,11 +162,12 @@ auto walk(const std::shared_ptr<const math::GraphNode> &root) {
 } // namespace
 
 TEST_CASE("Element intrinsics read and replace individual tensor values", "[math][intrinsics][tensor]") {
-  using enum math::IntrinsicOpType;
   const auto input = math::tensor<int>({1, 2}).broadcast_to<2, 2>();
   math::Param<std::size_t> row{1};
-  const auto edited = math::make_intrinsic<WithElement>(input, 9, row, 0uz);
-  const auto value = math::make_intrinsic<ElementAt>(edited, 1uz, 0uz);
+  const auto edited = math::with_element(input, 9, row, 0uz);
+  const auto value = math::element(edited, 1uz, 0uz);
+  REQUIRE(intrinsic(edited).op == Op::WithElement);
+  REQUIRE(intrinsic(value).op == Op::ElementAt);
   REQUIRE(value.evaluate() == 9);
   REQUIRE(input[1, 0] == 1);
   REQUIRE(edited.evaluate()[0, 0] == 1);
@@ -164,7 +175,10 @@ TEST_CASE("Element intrinsics read and replace individual tensor values", "[math
   REQUIRE(value.evaluate() == 1);
   row = 2;
   REQUIRE_THROWS_AS(edited.evaluate(), std::out_of_range);
-  REQUIRE_THROWS_AS(math::make_intrinsic<ElementAt>(input, 0uz, 2uz).evaluate(), std::out_of_range);
+  REQUIRE_THROWS_AS(math::element(math::Expr{input}, 0uz, 2uz).evaluate(), std::out_of_range);
+  STATIC_REQUIRE_FALSE(HasElement<math::Expr<math::Vec3>, int>);
+  STATIC_REQUIRE_FALSE(HasElement<math::Expr<math::Vec3>, std::size_t, std::size_t>);
+  STATIC_REQUIRE_FALSE(HasElement<math::Vec3, std::size_t>);
 }
 
 TEST_CASE("Select exposes both branches and only evaluates the chosen one", "[math][intrinsics]") {
@@ -183,6 +197,45 @@ TEST_CASE("Select exposes both branches and only evaluates the chosen one", "[ma
   condition = true;
   REQUIRE(choice.evaluate() == 3);
   REQUIRE(calls == 1);
+  STATIC_REQUIRE(Selectable<math::Expr<int>, int>);
+  STATIC_REQUIRE_FALSE(Selectable<math::Expr<int>, std::string>);
+  STATIC_REQUIRE_FALSE(Selectable<math::Expr<int>, double>);
+}
+
+TEST_CASE("A clean Select never returns a stale value from a branch updated while unchosen", "[math][intrinsics]") {
+  math::Param<bool> condition{false};
+  math::Param<int> input{1};
+  int calls = 0;
+  auto choice = math::select(condition,
+                             math::apply(
+                                 [&](int value) {
+                                   ++calls;
+                                   return value;
+                                 },
+                                 input),
+                             0);
+  REQUIRE(choice.evaluate() == 0);
+  // The unchosen branch is still dirty, so the second update stops there.
+  input = 2;
+  input = 3;
+  condition = true;
+  REQUIRE(choice.evaluate() == 3);
+  REQUIRE(calls == 1);
+  condition = false;
+  REQUIRE(choice.evaluate() == 0);
+  input = 4;
+  input = 5;
+  condition = true;
+  REQUIRE(choice.evaluate() == 5);
+  REQUIRE(calls == 2);
+}
+
+TEST_CASE("Less compares integers of mixed signedness by value", "[math][intrinsics]") {
+  REQUIRE((math::Expr<int>{-1} < 1u).evaluate());
+  REQUIRE_FALSE((math::Expr<unsigned>{1u} < -1).evaluate());
+  REQUIRE((math::Expr<long long>{-1} < std::uint64_t{0}).evaluate());
+  REQUIRE((math::Expr<double>{-0.5} < 0u).evaluate());
+  REQUIRE((math::Expr<bool>{false} < true).evaluate());
 }
 
 TEST_CASE("Descriptors retain numeric widths and exact host representations",
@@ -365,6 +418,9 @@ TEST_CASE("Intrinsic inspection preserves sharing and never evaluates",
   REQUIRE_FALSE(desc.capabilities.contains(math::Backend::CuBlas));
   REQUIRE(std::holds_alternative<math::OpaqueFuncDesc>(
       counted.get_node()->describe().node));
+  REQUIRE(counted.get_node()->describe().capabilities.contains(
+      math::Backend::Cpu));
+  REQUIRE(counted.get_node()->get_children().front() == input.get_node());
   REQUIRE(std::holds_alternative<math::ParamDesc>(
       input.get_node()->describe().node));
   REQUIRE(walk(sum.get_node()).size() == 3);
@@ -458,10 +514,15 @@ TEST_CASE("Tensor constructors casts and broadcasting stay inspectable",
           .shape == std::vector<std::size_t>{2});
   REQUIRE(std::get<math::BroadcastAttributes>(intrinsic(expanded).attributes)
               .target_shape == std::vector<std::size_t>{3, 2});
+  // A cast's destination is its result type; it carries no attributes.
+  auto widened = math::astype<double>(expanded);
+  REQUIRE(std::holds_alternative<std::monostate>(intrinsic(widened).attributes));
+  REQUIRE(widened.get_node()->describe().result_type ==
+          math::type_descriptor<math::Tensor<double, 3, 2>>());
   bool found_cast = false;
   for (const auto &node : walk(sine.get_node())) {
-    REQUIRE(node->get_node_type() != math::NodeType::OpaqueFunc);
     auto desc = node->describe();
+    REQUIRE_FALSE(std::holds_alternative<math::OpaqueFuncDesc>(desc.node));
     if (auto op = std::get_if<math::IntrinsicDesc>(&desc.node))
       found_cast |= op->op == Op::Cast;
   }
@@ -521,40 +582,6 @@ TEST_CASE("Custom intrinsic signatures require only their own implementation",
   REQUIRE_THROWS_AS(unsupported.evaluate(), math::UnsupportedIntrinsic);
   auto narrowing = math::make_intrinsic<Op::Sin, int>(math::Expr<int>{1});
   REQUIRE_THROWS_AS(narrowing.evaluate(), math::UnsupportedIntrinsic);
-}
-
-TEST_CASE("Supplied input invocation bypasses traversal and cache writes",
-          "[math][intrinsics]") {
-  int upstream_calls = 0;
-  math::Param<int> parameter{2};
-  auto upstream = math::apply(
-      [&](int value) {
-        ++upstream_calls;
-        return value;
-      },
-      parameter);
-  auto sum = upstream + 1.f;
-  auto node = std::dynamic_pointer_cast<
-      math::IntrinsicNode<Op::Add, float, int, float>>(sum.get_node());
-  REQUIRE(node);
-  REQUIRE(node->invoke(10, 3.f) == 13.f);
-  REQUIRE(upstream_calls == 0);
-  REQUIRE(sum.evaluate() == 3.f);
-  REQUIRE(upstream_calls == 1);
-  REQUIRE(node->invoke(20, 4.f) == 24.f);
-  REQUIRE(sum.evaluate() == 3.f);
-  REQUIRE(upstream_calls == 1);
-
-  auto callback = [](int value) { return value * 2; };
-  auto opaque = std::make_shared<math::FuncNode<int, decltype(callback), int>>(
-      callback, std::make_tuple(upstream.get_node()));
-  parameter = 5;
-  REQUIRE(opaque->invoke(7) == 14);
-  REQUIRE(upstream_calls == 1);
-  REQUIRE(opaque->evaluate() == 10);
-  REQUIRE(upstream_calls == 2);
-  REQUIRE(opaque->invoke(9) == 18);
-  REQUIRE(opaque->evaluate() == 10);
 }
 
 TEST_CASE("Unsupported tensor signatures remain inspectable",
@@ -689,11 +716,6 @@ TEST_CASE("Unsupported intrinsics fail before evaluating their operands",
   using Implementation = math::Intrinsic<Op::Sin, UnknownValue(UnknownValue)>;
   REQUIRE_THROWS_AS(Implementation{}(UnknownValue{}),
                     math::UnsupportedIntrinsic);
-  auto node = std::dynamic_pointer_cast<
-      math::IntrinsicNode<Op::Sin, UnknownValue, UnknownValue>>(
-      expression.get_node());
-  REQUIRE(node);
-  REQUIRE_THROWS_AS(node->invoke(UnknownValue{}), math::UnsupportedIntrinsic);
   REQUIRE(calls == 0);
 }
 
@@ -809,6 +831,13 @@ TEST_CASE("Intrinsic attributes reject invalid axes counts and static shapes",
   REQUIRE_THROWS_AS(
       math::Expr<float>(std::shared_ptr<math::ComputationNode<float>>{}),
       std::invalid_argument);
+  struct NullHandle {
+    using value_type = float;
+    std::shared_ptr<math::ComputationNode<float>> get_node() const { return {}; }
+  };
+  REQUIRE_THROWS_AS(math::sin(NullHandle{}), std::invalid_argument);
+  REQUIRE_THROWS_AS(math::apply([](float x) { return x; }, NullHandle{}),
+                    std::invalid_argument);
 
   constexpr auto capabilities =
       math::CapabilitySet{math::Backend::Cpu} |
@@ -849,6 +878,20 @@ TEST_CASE("Opaque invocation preserves value category and cache ownership",
   text = std::string("next");
   REQUIRE(expression.evaluate() == "next!");
   REQUIRE(text.get() == "next");
+
+  // Results decay, so a reference into an argument is copied before the argument dies.
+  auto echoed = math::apply([](const std::string &s) -> const std::string & { return s; }, text);
+  STATIC_REQUIRE(std::same_as<decltype(echoed), math::Expr<std::string>>);
+  REQUIRE(echoed.evaluate() == "next");
+  const std::string greeting = "hello";
+  auto borrowed = math::apply([&](int) -> const std::string & { return greeting; }, math::Expr<int>{0});
+  STATIC_REQUIRE(std::same_as<decltype(borrowed), math::Expr<std::string>>);
+  REQUIRE(borrowed.evaluate() == "hello");
+  auto constant = math::apply([](std::string value) -> const std::string { return value + "?"; }, text);
+  STATIC_REQUIRE(std::same_as<decltype(constant), math::Expr<std::string>>);
+  REQUIRE(constant.evaluate() == "next?");
+  auto discard = [](int) {};
+  STATIC_REQUIRE_FALSE(Applicable<decltype(discard), math::Expr<int>>);
 }
 
 TEST_CASE("Value casts share matching nodes and distinguish scalar from "
@@ -882,9 +925,12 @@ TEST_CASE("Tensor construction intrinsics can return inline matrices",
                                 Matrix(double, double, double, double)>;
   STATIC_REQUIRE(Build::supported);
   math::Param<double> value{2};
-  auto matrix =
-      math::make_intrinsic(Build{Matrix::Shape{}}, value, 0.0, 0.0, value);
+  auto matrix = math::construct<Matrix>(value, 0.0, 0.0, value);
   STATIC_REQUIRE(std::is_same_v<decltype(matrix), math::Expr<Matrix>>);
+  STATIC_REQUIRE(std::is_same_v<decltype(math::construct<Matrix>(1, 0, 0, 1)), Matrix>);
+  REQUIRE(math::construct<math::Vec<int, 2>>(3, 4)[1] == 4);
+  STATIC_REQUIRE_FALSE(Constructible<math::Tensor<double, math::DynExtent>, double>);
+  STATIC_REQUIRE_FALSE(Constructible<Matrix, std::string, double, double, double>);
   REQUIRE(matrix.evaluate()[0, 0] == 2);
   REQUIRE(matrix.evaluate()[1, 1] == 2);
   value = 5;

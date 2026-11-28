@@ -294,6 +294,10 @@ TEST_CASE("Tensor shapes reject invalid sizes without allocating",
   REQUIRE_THROWS_AS(Tensor(-1, 3), std::invalid_argument);
   REQUIRE_THROWS_AS(Tensor(std::numeric_limits<std::size_t>::max(), 2),
                     std::length_error);
+  // The element count fits, but its byte count does not.
+  REQUIRE_THROWS_AS((math::MutableTensor<double, math::DynExtent>(
+                        std::numeric_limits<std::size_t>::max())),
+                    std::length_error);
   using Empty = math::Tensor<int, math::DynExtent, 0, 3>;
   Empty empty(4);
   auto transposed = empty.transpose();
@@ -335,4 +339,59 @@ TEST_CASE(
   REQUIRE(next[1, 2, 1] == operation(input.evaluate())[1, 2, 1]);
   REQUIRE(next[1, 2, 1] == 17);
   REQUIRE(first[1, 2, 1] == 7);
+}
+
+TEST_CASE("Renderer math types have compact value storage", "[math][small]") {
+  STATIC_REQUIRE(sizeof(math::Vec2) == 2 * sizeof(double));
+  STATIC_REQUIRE(sizeof(math::Vec3) == 3 * sizeof(double));
+  STATIC_REQUIRE(sizeof(math::Matrix4x4) == 16 * sizeof(double));
+  STATIC_REQUIRE(std::is_trivially_copyable_v<math::Vec3>);
+  STATIC_REQUIRE(std::is_trivially_copyable_v<math::Matrix4x4>);
+  constexpr math::Vec2 point{{2.0, 3.0}};
+  STATIC_REQUIRE(point[0] == 2.0);
+  STATIC_REQUIRE(point[1] == 3.0);
+  STATIC_REQUIRE(point.x() == 2.0);
+  STATIC_REQUIRE(point.y() == 3.0);
+  STATIC_REQUIRE(point.size() == 2);
+
+  math::Matrix4x4 matrix;
+  REQUIRE(matrix.rank() == 2);
+  REQUIRE(matrix.size() == 16);
+  REQUIRE(matrix[1, 2] == 0.0);
+  matrix[1, 2] = 7.0;
+  REQUIRE(matrix.view().data_handle()[6] == 7.0);
+
+  constexpr math::Matrix<int, 2, 3> rectangular{{1, 2, 3, 4, 5, 6}};
+  constexpr auto transposed = rectangular.transpose();
+  STATIC_REQUIRE(transposed.extent(0) == 3);
+  STATIC_REQUIRE(transposed.extent(1) == 2);
+  STATIC_REQUIRE(transposed[2, 1] == 6);
+}
+
+TEST_CASE("Inline vector views preserve ownership and constness",
+          "[math][small]") {
+  math::Vec3 original{{1.0, 2.0, 3.0}};
+  auto copy = original;
+  copy.view()[0] = 10.0;
+  REQUIRE(original[0] == 1.0);
+  REQUIRE(copy[0] == 10.0);
+
+  auto moved = std::move(copy);
+  moved.view()[1] = 20.0;
+  REQUIRE(moved[1] == 20.0);
+  REQUIRE(original[1] == 2.0);
+
+  const auto &read_only = original;
+  STATIC_REQUIRE(std::is_same_v<decltype(read_only.view()[0]), const double &>);
+  STATIC_REQUIRE_FALSE(TemporaryView<math::Vec3>);
+  STATIC_REQUIRE_FALSE(TemporaryView<const math::Vec3>);
+}
+
+TEST_CASE("Renderer vectors work as expression values", "[math][small][expr]") {
+  math::Param<math::Vec3> position{math::Vec3{{1.0, 2.0, 3.0}}};
+  auto x = math::apply([](math::Vec3 p) { return p[0]; }, position);
+  REQUIRE(x.evaluate() == 1.0);
+
+  position = math::Vec3{{4.0, 5.0, 6.0}};
+  REQUIRE(x.evaluate() == 4.0);
 }

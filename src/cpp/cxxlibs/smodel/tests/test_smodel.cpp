@@ -4,9 +4,11 @@
 #include <cstddef>
 #include <memory>
 #include <numbers>
+#include <stdexcept>
 #include <type_traits>
 #include <variant>
 
+import math;
 import smodel;
 
 using namespace smodel;
@@ -23,16 +25,6 @@ TEST_CASE("Spatial defaults", "[smodel][spatial]") {
 
   transform[1, 2] = 3.0;
   REQUIRE(transform[1, 2] == 3.0);
-
-  Frame frame;
-  REQUIRE(frame.rect.center[0] == 0.0);
-  REQUIRE(frame.rect.center[1] == 0.0);
-  REQUIRE(frame.rect.size[0] == 2.0);
-  REQUIRE(frame.rect.size[1] == 2.0);
-  REQUIRE(frame.rect.center[0] - frame.rect.size[0] / 2.0 == -1.0);
-  REQUIRE(frame.rect.center[0] + frame.rect.size[0] / 2.0 == 1.0);
-  REQUIRE(frame.rect.center[1] - frame.rect.size[1] / 2.0 == -1.0);
-  REQUIRE(frame.rect.center[1] + frame.rect.size[1] / 2.0 == 1.0);
 }
 
 TEST_CASE("Camera defaults", "[smodel][camera]") {
@@ -60,46 +52,53 @@ TEST_CASE("Camera defaults", "[smodel][camera]") {
 TEST_CASE("Scene object identity and primitives", "[smodel][objects]") {
   STATIC_REQUIRE(std::is_abstract_v<SObj>);
   STATIC_REQUIRE_FALSE(std::is_copy_constructible_v<Circle>);
-  STATIC_REQUIRE_FALSE(std::is_move_constructible_v<Square>);
+  STATIC_REQUIRE_FALSE(std::is_move_constructible_v<Group>);
 
   auto circle = std::make_shared<Circle>();
-  auto square = std::make_shared<Square>();
+  auto group = std::make_shared<Group>();
   auto typst = std::make_shared<TypstObj>();
 
   const auto circle_id = circle->get_id().as_bytes();
-  const auto square_id = square->get_id().as_bytes();
+  const auto group_id = group->get_id().as_bytes();
   const auto typst_id = typst->get_id().as_bytes();
   REQUIRE_FALSE(std::equal(circle_id.begin(), circle_id.end(),
-                           square_id.begin(), square_id.end()));
+                           group_id.begin(), group_id.end()));
   REQUIRE_FALSE(std::equal(circle_id.begin(), circle_id.end(), typst_id.begin(),
                            typst_id.end()));
   REQUIRE(circle->radius.evaluate() == 1.0);
-  REQUIRE(Square::edge_length == 2.0);
+  REQUIRE_FALSE(group->get_capability<RenderDescription>());
 
   Scene scene;
-  scene.objects.push_back(circle);
-  scene.objects.push_back(square);
-  scene.objects.push_back(typst);
+  scene.members.push_back(circle);
+  scene.members.push_back(group);
+  scene.members.push_back(typst);
 
-  REQUIRE(scene.objects.size() == 3);
-  REQUIRE(std::dynamic_pointer_cast<Circle>(scene.objects[0]) == circle);
-  REQUIRE(std::dynamic_pointer_cast<Square>(scene.objects[1]) == square);
-  REQUIRE(std::dynamic_pointer_cast<TypstObj>(scene.objects[2]) == typst);
+  REQUIRE(scene.members.size() == 3);
+  REQUIRE(std::dynamic_pointer_cast<Circle>(scene.members[0].object) == circle);
+  REQUIRE(std::dynamic_pointer_cast<Group>(scene.members[1].object) == group);
+  REQUIRE(std::dynamic_pointer_cast<TypstObj>(scene.members[2].object) == typst);
+  REQUIRE(scene.members[2].present.evaluate());
+  REQUIRE_THROWS_AS(scene.members.push_back(std::shared_ptr<Circle>{}), std::invalid_argument);
 }
 
 TEST_CASE("Render descriptor expression", "[smodel][render]") {
-  STATIC_REQUIRE_FALSE(std::is_constructible_v<SdfRenderDesc, math::Expr<double>, SDFKind>);
+  STATIC_REQUIRE_FALSE(std::is_constructible_v<SdfRenderDesc, math::Expr<double>>);
   math::Param<double> distance{2.0};
   auto sdf = make_sdf([&](auto x, auto, auto) { return x + distance; });
-  REQUIRE(sdf.kind == SDFKind::Estimate);
   REQUIRE(sdf.expr.evaluate() == 2.0);
   sdf.x.set(3.0);
   distance = -1.0;
   REQUIRE(sdf.expr.evaluate() == 2.0);
 
   math::Param<double> x, y, z;
-  const SdfRenderDesc exact{x + z, SDFKind::Exact, x, y, z};
-  REQUIRE(exact.kind == SDFKind::Exact);
+  const SdfRenderDesc bound{x + z, x, y, z};
   z.set(4.0);
-  REQUIRE(exact.expr.evaluate() == 4.0);
+  REQUIRE(bound.expr.evaluate() == 4.0);
+
+  // A sphere lowers to the exact distance length(p) - radius.
+  auto sphere = to_sdf(SphereDesc{0.25});
+  sphere.x.set(3);
+  sphere.y.set(0);
+  sphere.z.set(4);
+  REQUIRE(sphere.expr.evaluate() == 5 - 0.25);
 }

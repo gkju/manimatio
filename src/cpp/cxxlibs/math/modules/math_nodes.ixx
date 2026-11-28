@@ -22,7 +22,6 @@ template <typename T> class ConstantNode : public ComputationNode<T> {
 public:
   explicit ConstantNode(T val) : value(std::move(val)) {}
   T compute() const override { return value; }
-  NodeType get_node_type() const override { return NodeType::Constant; }
   NodeDesc describe() const override {
     return {type_descriptor<T>(),
             ConstantDesc{constant_view(value)},
@@ -121,7 +120,6 @@ public:
     return {tracked_};
   }
 
-  NodeType get_node_type() const override { return NodeType::Param; }
   NodeDesc describe() const override {
     return {type_descriptor<T>(), ParamDesc{}, {Backend::Cpu}};
   }
@@ -131,7 +129,6 @@ template <typename T> class VarNode : public ValueNode<T> {
 public:
   explicit VarNode(T val) : ValueNode<T>(std::move(val)) {}
 
-  NodeType get_node_type() const override { return NodeType::Var; }
   NodeDesc describe() const override {
     return {type_descriptor<T>(), VarDesc{}, {Backend::Cpu}};
   }
@@ -148,29 +145,12 @@ public:
       std::same_as<
           R, std::invoke_result_t<const Implementation &, const Args &...>>,
       "Intrinsic implementation must return its declared result type");
-  static_assert(
-      (
-          !requires(Implementation &op) { op.attributes(); } &&
-          !requires(Implementation &&op) { std::move(op).attributes(); }) ||
-          requires(const Implementation &op) {
-            { op.attributes() } -> std::convertible_to<IntrinsicAttributes>;
-          },
-      "Intrinsic attributes() must be const and return IntrinsicAttributes");
 
   IntrinsicNode(Intrinsic<Op, R(Args...)> implementation,
                 std::shared_ptr<ComputationNode<Args>>... args)
       : implementation(std::move(implementation)),
         inputs(this, std::make_tuple(std::move(args)...)) {}
 
-  IntrinsicOpType get_op_type() const { return Op; }
-
-  // Supplied values bypass dependency traversal and leave the node cache alone.
-  R invoke(const Args &...values) const {
-    if constexpr (Implementation::supported)
-      return implementation(values...);
-    else
-      throw UnsupportedIntrinsic(Op);
-  }
   R compute() const override {
     // Reject unsupported signatures before running any input callbacks.
     if constexpr (!Implementation::supported)
@@ -180,13 +160,11 @@ public:
                        })
       return implementation.evaluate_inputs(inputs);
     else
-      return inputs.evaluate(
-          [this](const Args &...values) { return invoke(values...); });
+      return inputs.evaluate(implementation);
   }
   std::vector<std::shared_ptr<const GraphNode>> get_children() const override {
     return inputs.children();
   }
-  NodeType get_node_type() const override { return NodeType::IntrinsicOp; }
   NodeDesc describe() const override {
     IntrinsicAttributes attributes;
     if constexpr (requires { implementation.attributes(); })
@@ -208,18 +186,11 @@ public:
   FuncNode(F f, std::tuple<std::shared_ptr<ComputationNode<Args>>...> args)
       : func(std::move(f)), inputs(this, std::move(args)) {}
 
-  // Preserve apply's value arguments, including callbacks taking rvalue refs.
-  R invoke(Args... values) const {
-    return std::invoke(func, std::move(values)...);
-  }
-  R compute() const override {
-    return inputs.evaluate(
-        [this](Args &&...values) { return invoke(std::move(values)...); });
-  }
+  // Operands arrive as prvalues, so callbacks may take them by rvalue reference.
+  R compute() const override { return inputs.evaluate(func); }
   std::vector<std::shared_ptr<const GraphNode>> get_children() const override {
     return inputs.children();
   }
-  NodeType get_node_type() const override { return NodeType::OpaqueFunc; }
   NodeDesc describe() const override {
     return {type_descriptor<R>(), OpaqueFuncDesc{}, {Backend::Cpu}};
   }

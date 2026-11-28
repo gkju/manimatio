@@ -42,7 +42,6 @@ public:
   virtual ~GraphNode() = default;
   // Operands in argument order; repeated inputs keep separate edges.
   virtual std::vector<std::shared_ptr<const GraphNode>> get_children() const = 0;
-  virtual NodeType get_node_type() const = 0;
   virtual NodeDesc describe() const = 0;
 
   // The dependent must keep its operands alive and remove one registration per

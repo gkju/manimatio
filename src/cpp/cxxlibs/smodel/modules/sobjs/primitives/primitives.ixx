@@ -5,6 +5,7 @@ module;
 
 export module smodel:sobj.primitives;
 
+import math;
 import :render_desc;
 import :sobj;
 import :spatial;
@@ -25,17 +26,15 @@ public:
   }
 };
 
-class Square final : public CapSet<Square, Transform>, public Transformable {
-public:
-  static constexpr double edge_length = 2.0;
-};
+// An invisible parent: it renders nothing and only places its children.
+class Group final : public CapSet<Group, Transform>, public Transformable {};
 
 class Surface final : public CapSet<Surface, Transform, RenderDescription>,
                       public Transformable {
 public:
   SurfaceDesc description;
 
-  explicit Surface(render_desc_t geometry,
+  explicit Surface(SurfaceGeometry geometry,
                    std::vector<Material> materials = {Diffuse{}})
       : description{std::move(geometry), std::move(materials)} {}
   using Transformable::capability;

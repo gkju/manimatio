@@ -1,8 +1,5 @@
 #include <nanobind/nanobind.h>
-namespace nb = nanobind;
 
-extern int core_compute();
-
-NB_MODULE(cpp_rust_template, m) {
-    m.def("core_compute", &core_compute, "Call core C++/Rust");
-}
+// Scaffold for the Python API. It links cxxlib_render, which pulls in smodel, gfx and
+// math, so bindings can be added here without touching the build.
+NB_MODULE(manimatio, m) { m.doc() = "manimatio scene authoring and rendering"; }

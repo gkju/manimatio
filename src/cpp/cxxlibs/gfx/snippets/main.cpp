@@ -1,6 +1,7 @@
 #include <OpenImageIO/imageio.h>
 #include <algorithm>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -77,15 +78,16 @@ gfx::Image<gfx::encodings::SRGB> align_colors(const gfx::Image<gfx::encodings::S
       int ix = cx - ox;
       int iy = cy - oy;
       if (ix >= 0 && ix < img_w && iy >= 0 && iy < img_h)
-        canvas[cy, cx] = colors[iy, ix];
+        canvas.set(cy, cx, colors[iy, ix]);
     }
   }
   return std::move(canvas).freeze();
 }
 
-int main() {
-  fs::create_directories("frames/mono");
-  fs::create_directories("frames/color");
+int main(int argc, char **argv) try {
+  const fs::path output = argc > 1 ? argv[1] : "build/frames/gfx-demo";
+  fs::create_directories(output / "mono");
+  fs::create_directories(output / "color");
   float target_dpi = 768.0f;
   const int CANVAS_W = 1920;
   const int CANVAS_H = 1080;
@@ -105,23 +107,15 @@ int main() {
       "#set page(width: auto, height: auto, margin: 40pt)\n"
       "#text(size: 80pt, weight: \"bold\", fill: black)[C++]";
 
-  auto raster_mono_A = gfx::typst(typst_A_mono).dpi(target_dpi).rgba();
-  if (!raster_mono_A) {
-    std::cerr << raster_mono_A.error().message << std::endl;
-    return 1;
-  }
-  auto sdf_raw_A = gfx::esdt::alpha_sdf(*raster_mono_A);
+  const auto raster_mono_A = gfx::typst(typst_A_mono).layout().rgba(target_dpi);
+  auto sdf_raw_A = gfx::esdt::alpha_sdf(raster_mono_A);
   if (!sdf_raw_A) {
     std::cerr << "SDF A Error: " << sdf_raw_A.error() << std::endl;
     return 1;
   }
 
-  auto raster_mono_B = gfx::typst(typst_B_mono).dpi(target_dpi).rgba();
-  if (!raster_mono_B) {
-    std::cerr << raster_mono_B.error().message << std::endl;
-    return 1;
-  }
-  auto sdf_raw_B = gfx::esdt::alpha_sdf(*raster_mono_B);
+  const auto raster_mono_B = gfx::typst(typst_B_mono).layout().rgba(target_dpi);
+  auto sdf_raw_B = gfx::esdt::alpha_sdf(raster_mono_B);
   if (!sdf_raw_B) {
     std::cerr << "SDF B Error: " << sdf_raw_B.error() << std::endl;
     return 1;
@@ -150,11 +144,11 @@ int main() {
       frame_buffer_mono[p] = static_cast<uint8_t>(alpha * 255.0f);
     }
 
-    std::ostringstream ss;
-    ss << "frames/mono/frame_" << std::setw(2) << std::setfill('0') << i
-       << ".png";
-    save_image(ss.str(), CANVAS_W, CANVAS_H, 1, frame_buffer_mono.data());
-    std::cout << "\rSaved " << ss.str() << std::flush;
+    std::ostringstream name;
+    name << "frame_" << std::setw(2) << std::setfill('0') << i << ".png";
+    const std::string file = (output / "mono" / name.str()).string();
+    save_image(file, CANVAS_W, CANVAS_H, 1, frame_buffer_mono.data());
+    std::cout << "\rSaved " << file << std::flush;
   }
   std::cout << std::endl;
 
@@ -181,24 +175,18 @@ int main() {
 })
 )";
 
-  auto raster_color_A = gfx::typst(typst_A_color).dpi(target_dpi).rgba();
-  auto raster_color_B = gfx::typst(typst_B_color).dpi(target_dpi).rgba();
-  if (!raster_color_A || !raster_color_B) {
-    std::cerr << (!raster_color_A ? raster_color_A.error().message
-                                  : raster_color_B.error().message)
-              << std::endl;
-    return 1;
-  }
-  auto distances_A = gfx::esdt::distance_transform(*raster_color_A);
-  auto distances_B = gfx::esdt::distance_transform(*raster_color_B);
+  const auto raster_color_A = gfx::typst(typst_A_color).layout().rgba(target_dpi);
+  const auto raster_color_B = gfx::typst(typst_B_color).layout().rgba(target_dpi);
+  auto distances_A = gfx::esdt::distance_transform(raster_color_A);
+  auto distances_B = gfx::esdt::distance_transform(raster_color_B);
   for (const auto *distances : {&distances_A, &distances_B}) {
     if (!*distances) {
       std::cerr << distances->error() << std::endl;
       return 1;
     }
   }
-  auto colors_A = gfx::esdt::propagate_colors(*raster_color_A, *distances_A);
-  auto colors_B = gfx::esdt::propagate_colors(*raster_color_B, *distances_B);
+  auto colors_A = gfx::esdt::propagate_colors(raster_color_A, *distances_A);
+  auto colors_B = gfx::esdt::propagate_colors(raster_color_B, *distances_B);
   for (const auto *colors : {&colors_A, &colors_B}) {
     if (!*colors) {
       std::cerr << colors->error() << std::endl;
@@ -251,13 +239,16 @@ int main() {
           static_cast<uint8_t>(std::clamp(alpha * 255.0f, 0.0f, 255.0f));
     }
 
-    std::ostringstream ss;
-    ss << "frames/color/frame_" << std::setw(2) << std::setfill('0') << i
-       << ".png";
-    save_image(ss.str(), CANVAS_W, CANVAS_H, 4, frame_buffer_color.data());
-    std::cout << "\rSaved " << ss.str() << std::flush;
+    std::ostringstream name;
+    name << "frame_" << std::setw(2) << std::setfill('0') << i << ".png";
+    const std::string file = (output / "color" / name.str()).string();
+    save_image(file, CANVAS_W, CANVAS_H, 4, frame_buffer_color.data());
+    std::cout << "\rSaved " << file << std::flush;
   }
 
   std::cout << "\nDemo completed!" << std::endl;
   return 0;
+} catch (const std::exception &error) {
+  std::cerr << error.what() << '\n';
+  return 1;
 }

@@ -6,7 +6,6 @@ export import :ast;
 export import :nodes;
 export import :expression;
 export import :exprops;
-export import :array;
 export import :tensor;
 export import :tensor_traits;
 export import :tensor_ops;

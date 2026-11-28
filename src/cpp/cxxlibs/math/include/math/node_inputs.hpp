@@ -5,7 +5,6 @@
 #include <functional>
 #include <math/graph_node.hpp>
 #include <memory>
-#include <stdexcept>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -14,6 +13,7 @@ namespace math {
 
 // Own a node's fixed operands and register the owner as their dependent.
 // Destruction removes those reverse edges before releasing the operands.
+// Operands must be non-null; the Expr builders check every handle they accept.
 template <typename... Args> class NodeInputs {
   std::tuple<std::shared_ptr<ComputationNode<Args>>...> nodes;
   const GraphNode *owner;
@@ -22,12 +22,8 @@ public:
   NodeInputs(const GraphNode *owner,
              std::tuple<std::shared_ptr<ComputationNode<Args>>...> nodes)
       : nodes(std::move(nodes)), owner(owner) {
-    if (!owner)
-      throw std::invalid_argument("Null expression owner");
     std::apply(
         [&](const auto &...node) {
-          if (!(static_cast<bool>(node) && ...))
-            throw std::invalid_argument("Null expression operand");
           const std::array<const GraphNode *, sizeof...(Args)> operands{
               node.get()...};
           std::size_t registered_edges = 0;

@@ -1,19 +1,20 @@
 module;
-#include <OpenColorIO/OpenColorIO.h>
 #include <OpenImageIO/imageio.h>
 #include <OpenImageIO/strutil.h>
 #include <cstddef>
 #include <filesystem>
+#include <format>
 #include <limits>
 #include <stdexcept>
 #include <vector>
 
 module render;
+import :cpu;
 import gfx;
 import math;
+import smodel;
 
 namespace fs = std::filesystem;
-namespace OCIO = OCIO_NAMESPACE;
 namespace render {
 namespace {
 enum class FrameFormat { EXR, PNG };
@@ -36,16 +37,13 @@ void prepare_destination(const fs::path &file) {
 }
 
 void write_image(const fs::path &file, const OIIO::ImageSpec &spec,
-                 const float *rgba,
-                 OIIO::stride_t pixel_stride = OIIO::AutoStride,
-                 OIIO::stride_t row_stride = OIIO::AutoStride) {
+                 const std::vector<float> &rgba) {
   const auto path = file.string();
   auto output = OIIO::ImageOutput::create(path);
   if (!output)
     throw std::runtime_error(path + ": " + OIIO::geterror());
   if (!output->open(path, spec) ||
-      !output->write_image(OIIO::TypeDesc::FLOAT, rgba, pixel_stride,
-                           row_stride) ||
+      !output->write_image(OIIO::TypeDesc::FLOAT, rgba.data()) ||
       !output->close())
     throw std::runtime_error(path + ": " + output->geterror());
 }
@@ -61,46 +59,46 @@ OIIO::ImageSpec acescg_exr(int width, int height) {
   return exr;
 }
 
-OCIO::ConstCPUProcessorRcPtr srgb_display_view() {
-  const auto config =
-      OCIO::Config::CreateFromBuiltinConfig(gfx::ocio_config_name);
-  const char *display = "sRGB - Display";
-  return config
-      ->getProcessor("ACEScg", display, config->getDefaultView(display),
-                     OCIO::TRANSFORM_DIR_FORWARD)
-      ->getDefaultCPUProcessor();
+OIIO::ImageSpec srgb_png(int width, int height) {
+  OIIO::ImageSpec png(width, height, 4, OIIO::TypeDesc::UINT8);
+  png.attribute("oiio:ColorSpace", "sRGB");
+  return png;
 }
 
-// Composite over the backdrop in scene space before applying the display view.
-void write_preview(const fs::path &file, const RenderTarget &frame) {
-  constexpr math::Vec<float, 3> backdrop{{0.018f, 0.025f, 0.04f}};
-  const auto pixels = frame.pixels.view();
-  std::vector<float> preview(frame.pixels.size());
-  auto output = preview.begin();
+std::vector<float> packed_rgba(const RenderTarget &frame) {
+  std::vector<float> rgba;
+  rgba.reserve(frame.pixels.size());
   for (std::size_t row = 0; row < frame.height(); ++row)
     for (std::size_t column = 0; column < frame.width(); ++column) {
-      const float uncovered = 1 - pixels[row, column, 3];
-      for (std::size_t channel = 0; channel < 3; ++channel)
-        *output++ =
-            pixels[row, column, channel] + uncovered * backdrop[channel];
-      *output++ = 1;
+      const auto pixel = frame[row, column];
+      rgba.insert(rgba.end(), {pixel[0], pixel[1], pixel[2], pixel[3]});
     }
-  OIIO::ImageSpec png(static_cast<int>(frame.width()),
-                      static_cast<int>(frame.height()), 4,
-                      OIIO::TypeDesc::UINT8);
-  png.attribute("oiio:ColorSpace", "sRGB");
-  OCIO::PackedImageDesc image(preview.data(), png.width, png.height, 4);
-  static const auto display = srgb_display_view();
-  display->apply(image);
-  write_image(file, png, preview.data());
+  return rgba;
 }
 
-} // namespace
+void composite_over_backdrop(std::vector<float> &rgba) {
+  constexpr math::Vec<float, 3> backdrop{{0.018f, 0.025f, 0.04f}};
+  for (std::size_t pixel = 0; pixel < rgba.size(); pixel += 4) {
+    const float uncovered = 1 - rgba[pixel + 3];
+    for (std::size_t channel = 0; channel < 3; ++channel)
+      rgba[pixel + channel] += uncovered * backdrop[channel];
+    rgba[pixel + 3] = 1;
+  }
+}
 
+// Fail before tracing a frame that could not be written.
 void prepare_frame_path(const fs::path &file) {
   frame_format(file);
   prepare_destination(file);
 }
+
+void trace_to(const fs::path &file, PreparedScene &prepared, const smodel::Scene &scene,
+              RenderTarget &target, const PixelPattern &pattern, const smodel::MarchSettings &march) {
+  prepare_frame_path(file);
+  render_frame(prepared, scene.camera.evaluate(), target, pattern, march);
+  write_frame(file, target);
+}
+} // namespace
 
 void write_frame(const fs::path &file, const RenderTarget &frame) {
   const auto format = frame_format(file);
@@ -110,26 +108,39 @@ void write_frame(const fs::path &file, const RenderTarget &frame) {
     throw std::invalid_argument("Invalid output image dimensions");
   prepare_destination(file);
 
-  if (format == FrameFormat::PNG) {
-    write_preview(file, frame);
+  const auto width = static_cast<int>(frame.width()), height = static_cast<int>(frame.height());
+  auto rgba = packed_rgba(frame);
+  if (format == FrameFormat::EXR) {
+    write_image(file, acescg_exr(width, height), rgba);
     return;
   }
-  const auto spec = acescg_exr(static_cast<int>(frame.width()),
-                               static_cast<int>(frame.height()));
-  const auto pixels = frame.pixels.view();
-  if (pixels.stride(2) == 1) {
-    write_image(file, spec, pixels.data_handle(),
-                pixels.stride(1) * sizeof(float),
-                pixels.stride(0) * sizeof(float));
-  } else {
-    // OpenImageIO accepts row and pixel strides, but channels must be adjacent.
-    std::vector<float> packed;
-    packed.reserve(frame.pixels.size());
-    for (std::size_t row = 0; row < frame.height(); ++row)
-      for (std::size_t col = 0; col < frame.width(); ++col)
-        for (std::size_t c = 0; c < 4; ++c)
-          packed.push_back(pixels[row, col, c]);
-    write_image(file, spec, packed.data());
-  }
+  // Composite over the backdrop in scene space before applying the display view.
+  composite_over_backdrop(rgba);
+  gfx::apply_srgb_display_view(rgba, frame.width(), frame.height());
+  write_image(file, srgb_png(width, height), rgba);
+}
+
+// The entry points check their options before prepare, which can compile documents.
+void render_still(const smodel::Scene &scene, const fs::path &file,
+                  const smodel::RenderOptions &options) {
+  // trace_to repeats this cheap check; doing it first keeps a bad path from paying for prepare.
+  prepare_frame_path(file);
+  auto target = make_render_target(options);
+  const auto pattern = stratified_pattern(options.samples_per_axis);
+  cpu::require_valid(options.march);
+  auto prepared = prepare(scene);
+  trace_to(file, prepared, scene, target, pattern, options.march);
+}
+
+std::size_t render_frames(const smodel::Scene &scene, smodel::Animator &animator,
+                          const fs::path &directory, const smodel::RenderOptions &options) {
+  auto target = make_render_target(options);
+  const auto pattern = stratified_pattern(options.samples_per_axis);
+  cpu::require_valid(options.march);
+  auto prepared = prepare(scene);
+  return animator.for_each_frame(options.fps, [&](std::size_t index) {
+    trace_to(directory / std::format("frame-{:06}.exr", index), prepared, scene, target, pattern,
+             options.march);
+  });
 }
 } // namespace render

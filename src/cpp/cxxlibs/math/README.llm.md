@@ -1,11 +1,10 @@
 # Math storage and values
 
 `import math;` exports storage types, broadcasted elementwise operations,
-matrix products, contractions, and their expression adapters.
+matrix products, contractions, and their expression adapters. Designs for
+backend lowering and loops are in `DESIGN.llm.md`; the CUDA extension that
+consumes the graph headers is documented in `src/cpp/cuda_ext/README.llm.md`.
 
-- `Array<T>` is a flat, exclusively owned allocation with a runtime element
-  count. It has linear indexing and `std::span` views, but no shape or strides.
-  Copying it copies its elements; moving it transfers the allocation.
 - `Tensor<T, Extents...>` is an immutable, dimension-aware snapshot backed by a
   shared buffer. Copies share the buffer at every size. There is no inline mode;
   use `Vec`/`Matrix` for small values that must not allocate.
@@ -14,7 +13,8 @@ matrix products, contractions, and their expression adapters.
   directly, including through its mutable `mdspan` view.
 - `Vec<T, N>` and `Matrix<T, Rows, Columns>` store their elements inline.
   Their only storage is a fixed `std::array`. `Vec2`, `Vec3`, and `Matrix4x4`
-  retain the existing double-precision names. These types are not tensor handles.
+  are the double-precision aliases. These types are not tensor handles. A `Vec`
+  of up to three elements also names them `x()`, `y()` and `z()`.
 
 ## Shapes and initialization
 
@@ -88,7 +88,9 @@ synchronization.
 Store immutable tensors in expression nodes. Assign a finished snapshot to a
 `Param` to invalidate dependents once; editing a separate working value does not
 alter parameters, cached results, or previously evaluated snapshots. Callbacks
-used by `math::apply` must depend only on their declared graph inputs.
+used by `math::apply` must depend only on their declared graph inputs. The
+result type drops references and cv-qualifiers, so a callback returning
+`const T &` yields an `Expr<T>` holding a copy; a void callback is rejected.
 Both `p = value` and `p.set(value)` update the existing parameter node; they do
 not replace the node or disconnect its dependents.
 
@@ -141,28 +143,20 @@ For example, broadcasting a `[1, 3]` tensor to `[4, 3]` gives logical shape
 Transposing that view swaps the shape to `[3, 4]` and the strides to `[1, 0]`
 without moving the buffer.
 
-`size()` returns the cached logical element count, which can exceed the
-allocation size.
-`storage_size()` counts allocated elements and bounds flat access through
-`view().data_handle()`; flat storage order need not match logical axis order.
-`view()` returns a const-element `mdspan` with the `math::tensor_layout` policy,
-which supports zero strides and requires complete coverage of its physical
-span. Construction validates this once and rejects gaps with
-`std::invalid_argument`, including when converting from `std::layout_stride`.
-Its mapping exposes both `stride(axis)` and `strides()`. Code consuming views
-should use their actual mapping rather than
-assume `std::layout_stride` or unique elements. `is_unique()` means distinct
-logical indices reach distinct physical offsets. With complete coverage, this
-is exactly when the logical element count equals the cached physical span.
-`is_exhaustive()` means every offset in `[0, required_span_size())` is reachable,
-even if some are reached more than once. Both `is_exhaustive()` and
-`is_always_exhaustive()` return `true`. The broadcast example is exhaustive but
-not unique. Coverage refers to the required span, not the entire allocation:
-an empty broadcast can retain its source buffer while having a zero span.
-Transposes and permutations preserve broadcast mappings.
-`to_mutable()` and `updated()` materialize every logical
-element into independent row-major storage before permitting writes.
-Already dense row-major inputs use a bulk copy.
+`size()` is the logical element count, which can exceed `storage_size()`, the
+allocated elements that bound flat access through `view().data_handle()`; flat
+storage order need not match logical axis order. `view()` returns a
+const-element `mdspan` with the `math::tensor_layout` policy. It allows zero
+strides but requires every offset of its required span to be reachable;
+construction rejects gaps with `std::invalid_argument`, including when
+converting from `std::layout_stride`. Code consuming views should read the
+mapping's `stride(axis)` or `strides()` rather than assume `std::layout_stride`
+or unique elements: `is_exhaustive()` is always true, and `is_unique()` holds
+exactly when the logical element count equals the required span, so the
+broadcast example above is exhaustive but not unique. Transposes and
+permutations preserve broadcast mappings. `to_mutable()` and `updated()`
+materialize every logical element into independent row-major storage before
+permitting writes.
 
 Elementwise functions include `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
 `atan2`, `hypot`, `exp`, `log`, `sqrt`, `abs`, `pow`, `min`, and `max`. Element types follow
@@ -212,7 +206,10 @@ math::Vec<float, 2> vector{{5, 6}};
 auto image = math::matmul(matrix, vector); // Vec<float, 2>
 auto dot = math::matmul(vector, vector);  // float
 
-auto result = math::contract<math::axes<1, 2>, math::axes<0, 1>>(a, b);
+math::Tensor<float, 2, 3, 4> left;
+math::Tensor<float, 3, 4, 5> right;
+auto contracted = math::contract<math::axes<1, 2>, math::axes<0, 1>>(left, right);
+// Tensor<float, 2, 5>
 ```
 
 Rank-two `Tensor`, `MutableTensor`, and `Matrix` values also act as linear maps
@@ -224,13 +221,10 @@ auto composed = a(b);        // matmul(a, b): apply b first, then a
 auto nested = a(b(vector));  // successive linear maps
 ```
 
-Calls accept rank-one or rank-two readers and their `Expr`/`Param` forms. They
-forward to `matmul`, preserving element promotion and shape checks. An
-`Expr`/`Param` operand makes the result an `Expr`; plain mutable values and
-borrowed readers are then copied into immutable snapshots.
+Calls accept rank-one or rank-two readers and their `Expr`/`Param` forms, and
+forward to `matmul`, so promotion, shape checks and snapshots are matmul's.
 Scalars, vectors, and tensors above rank two are not callable. Use `matmul`
 directly for batched products or when the left operand is a foreign reader.
-Indexing remains `value[i, j]`, and `*` remains elementwise.
 
 `contract` sums over the paired compile-time axis lists. Its output keeps the
 uncontracted axes of the left input followed by those of the right input, in
@@ -238,16 +232,14 @@ their original order. Empty axis lists give an outer product. Contracting every
 axis returns a scalar. Empty sums return zero. Repeated, out-of-range, or unequal
 axis lists are invalid.
 
-These kernels accept `TensorLike` inputs: a compile-time `rank()`, integral
-`extent(axis)`, and const multidimensional `operator[]`. They require neither
-contiguous storage nor a buffer/stride interface. `std::mdspan` and custom
-computed readers work directly. A `Shape` or `extents_type` alias preserves
-static extent information; readers without either use dynamic extents.
+These kernels accept `TensorLike` inputs: a `value_type`, a `Shape` or
+`extents_type` alias (`std::extents`, using `DynExtent` for runtime sizes), a
+compile-time `rank()`, integral `extent(axis)`, and const multidimensional
+`operator[]`. They require neither contiguous storage nor a buffer/stride
+interface. `std::mdspan` and custom computed readers work directly.
 The extents' index type and the return type of `rank()` need not be `size_t`.
-Readers whose indexing returns a borrowing proxy must declare the owning
-`value_type` (preferred) or `element_type`, as `std::mdspan` does. Snapshots
-convert proxies to that type before storing them. For readers returning values
-or references directly, the element type can be inferred from indexing.
+Indexing may return a borrowing proxy, as a custom `std::mdspan` accessor can;
+snapshots convert each element to `value_type` before storing it.
 
 Owning math values, tensor expressions, and immutable `Tensor::view()` find
 operators and named functions through argument-dependent lookup: `sin(t * t)`
@@ -329,6 +321,10 @@ auto volume_expr = math::tensor<float>(Entries{{{t, 1}}, {{2, t}}});
 // entries. The entry count must equal the logical element count.
 auto volume = math::tensor<float>(
     std::extents<std::size_t, 2, 1, 2>{}, t, 1, 2, 3);
+
+// Any statically shaped Tensor, Vec or Matrix, from row-major entries.
+auto scale = math::construct<math::Matrix<float, 2, 2>>(t, 0, 0, t);
+// Expr<Matrix<float, 2, 2>>; plain entries would give a Matrix directly.
 ```
 
 Operations on plain values compute immediately. An `Expr`/`Param` operand makes
@@ -369,12 +365,6 @@ x = x + 1.0;   // A new expression using the previous x; no cyclic dependency.
 using that input sees the new value on its next evaluation. With two Params of
 the same type, `p = q` copies the handle, so `p` now names the same input as
 `q`. Use `p.track(q)` when existing formulas built with `p` should follow `q`.
-
-Future loop builders should pass state fields to the body as `Expr` handles by
-value, even when the initial values come from Params. Local assignments rebind
-those handles; the returned tuple defines the next iteration's state. They must
-not mutate shared Params or rewrite existing expression nodes. Loop support is
-not implemented yet.
 
 ## Intrinsics and runtime inspection
 
@@ -433,8 +423,8 @@ GPU support.
 The customization point is `Intrinsic<IntrinsicOpType, R(Args...)>`. Defaults
 invoke scalar operations or tensor CPU kernels and require the exact declared
 result type. An implementation's `supported` constant indicates CPU support for
-its signature. Its const call operator accepts `const Args&...`; optional
-`attributes()` returns one of the `IntrinsicAttributes` variants.
+its signature. Its const call operator accepts `const Args&...`; an optional
+const `attributes()` returns one of the `IntrinsicAttributes` variants.
 
 ```cpp
 struct Angle { float radians; };
@@ -458,63 +448,63 @@ a default-constructible implementation. Operations with required attributes,
 such as contraction axes or a broadcast shape, use
 `make_intrinsic(implementation, args...)` instead.
 Unsupported nodes throw before evaluating their operands. Direct intrinsic calls
-and `invoke()` also report `UnsupportedIntrinsic`. An `attributes()` member must
-be const and return a value convertible to `IntrinsicAttributes`.
-
-`IntrinsicNode::invoke(values...)` and `FuncNode::invoke(values...)` execute on
-supplied operands without traversing dependencies or reading/writing the graph
-cache. Normal `evaluate()` fetches dependencies and caches the same computation.
-This separates the CPU implementation from future execution scheduling.
+also report `UnsupportedIntrinsic`.
 
 `ElementAt(tensor, indices...)` reads one element. `WithElement(tensor, value,
 indices...)` returns a copy with that element replaced. Each index is a
-`std::size_t` operand. `Select(condition, yes, no)` exposes all three graph
+`std::size_t` operand. `math::element(tensor, indices...)` and
+`math::with_element(tensor, value, indices...)` build them; one operand must be
+an `Expr`/`Param`. `Select(condition, yes, no)` exposes all three graph
 edges and evaluates only the branch chosen by the boolean condition.
+`math::select(condition, yes, no)` builds this node; branches of different
+value types leave `select` out of overload resolution. Comparing scalar
+arithmetic expressions with `<` builds a `Less` intrinsic. Integers of mixed
+signedness compare by value (`std::cmp_less`), so `Expr<int>{-1} < 1u` holds.
 
 Matmul and contraction each stay one semantic intrinsic with operand edges and
 inspectable attributes. Their loops run inside the CPU kernel at evaluation;
 they never expand into scalar expression subgraphs. Arbitrary `apply` callables
-remain `OpaqueFunc` nodes and can serve as CPU steps in a future hybrid executor.
+remain `OpaqueFunc` nodes.
 
-## Implementation conventions
+## Source layout
 
-Keep tensor data members first so ownership and layout are visible before the
-API. Use short plain `//` comments for helper contracts, shape rules, ownership,
-and surprising cases; closely related overloads can share a comment.
-Name `Expr`/`Param` and plain values directly in comments.
-
-`math_tensor_traits.ixx` defines the small `TensorLike` reader protocol, which
-core expressions can use without depending on the tensor kernels.
-`evaluation/cpu/math_tensor_ops.ixx` contains shape inference and CPU kernels for
-plain values. `evaluation/cpu/math_cpu_intrinsics.ixx` defines typed CPU
+Module interfaces live under `modules/`. `compu/` holds storage and layout
+(`Tensor`, `MutableTensor`, `Vec`, `Matrix`), the `TensorLike` reader protocol in
+`math_tensor_traits.ixx`, which core expressions can use without depending on
+the tensor kernels, and the plain-value `inverse` API, whose LU solver is
+compiled in `src/evaluation/cpu/linear_algebra.cpp`.
+`evaluation/cpu/math_tensor_ops.ixx` contains shape inference and CPU kernels
+for plain values, and `evaluation/cpu/math_cpu_intrinsics.ixx` defines typed CPU
 implementations independently of graph traversal. `math_intrinsic.ixx` declares
 the customization point and its unsupported-operation exception, without
-importing kernels. `math_exprops.ixx` builds `Expr` nodes for scalars and
-tensors; `math_tensor_exprops.ixx` supplies tensor factories and shape/axis helpers.
-Keep axis ordering, static versus runtime checks, and storage aliasing explicit
-so future CUDA C++/JIT lowering can preserve the same semantics.
+importing kernels. `math_nodes.ixx` defines the graph nodes and
+`math_expression.ixx` the `Expr`/`Param` handles; `math_ast.ixx` and
+`math_node_desc.ixx` re-export the shared header classes below.
+`math_exprops.ixx` builds `Expr` nodes for scalars and tensors, and
+`math_tensor_exprops.ixx` supplies tensor factories and shape/axis helpers.
 
-## Shared graph nodes and CUDA
+## Shared graph headers
 
 `include/math/graph_node.hpp` exposes `GraphNode` and `ComputationNode<T>`.
 `include/math/node_desc.hpp` defines their descriptor types and native scalar
 `type_descriptor<T>()`. Tensor and custom type descriptions remain in `math`.
 The `math` module re-exports the same classes. The `math_graph_headers` CMake
-target supplies the headers without importing modules or CPU kernels.
+target supplies the headers without importing modules or CPU kernels;
+`cxxlib_math` links it publicly, so its users get the same include path. NVCC
+code can include them too (`src/cpp/cuda_ext/README.llm.md`).
 
-CUDA backend `.cpp` code belongs in `cuda_ext/host`, with its sources listed
-explicitly in that directory's CMake file and built by the main Clang/libc++
-toolchain. Currently it contains the dot snippet. Backend code can include the
-graph headers or import `math` for
-Expr/Param authoring. Pass `expression.get_node()` directly: node identity,
-ordered operand edges, descriptors, constant storage and CPU evaluation remain
-available on the original graph. Retain a shared node handle while reading
-borrowed constant data or using it asynchronously.
+Backend code can include the graph headers or import `math` for Expr/Param
+authoring. Pass `expression.get_node()` directly: node identity, ordered operand
+edges, descriptors, constant storage and CPU evaluation remain available on the
+original graph. Retain a shared node handle while reading borrowed constant data
+or using it asynchronously.
 
 For header-defined nodes with fixed operands, `include/math/node_inputs.hpp`
 provides the same `NodeInputs<T...>` member used by IntrinsicNode and FuncNode.
 It retains operand handles, registers reverse edges and unregisters them on
-destruction. Nodes that rewire operands must manage those edges explicitly:
+destruction. It requires non-null operands without checking them; the Expr
+builders reject a null node from any handle with `std::invalid_argument`.
+Nodes that rewire operands must manage those edges explicitly:
 validate before registration, undo partial registration on failure, and detach
 before destroying or releasing operands. Reverse edges borrow the dependent
 node; leaving one registered after destruction would leave a dangling pointer.
@@ -536,91 +526,6 @@ CPU evaluation retains its dirty-state cache: parameter updates invalidate
 dependents, stopping at nodes that are already dirty. Mutation, evaluation and
 inspection of a shared graph require external synchronization between threads.
 
-CUDA lowering will build its own DAG of backend operations, such as cuBLAS
-matmul, cuTENSOR contraction and register casts. The Expr graph supplies the
-operation semantics, types and dependencies at compilation. The compiled
-callable retains that topology and accepts runtime input values on each call.
-Later `track()`/`untrack()` rewiring takes effect after explicit recompilation.
-Input shape checks and specialization belong to the compiled callable. This
-model needs no backend result cache or graph revision counters.
-
-NVCC compiles `cuda_ext/project` separately. Its `.cu` files can include the
-shared headers, but must not receive STL-based graph objects from the libc++
-build: NVCC 13.3 does not support modules or libc++ on Linux x86. Kernel launchers
-receive buffers, dimensions and operation arguments through C entry points.
-Those entry points are `noexcept`; neither STL objects nor C++ exceptions may
-cross this boundary. On Linux the NVCC library embeds and hides its host C++
-runtime, avoiding system library search paths in the Clang/libc++ process.
-Graph traversal and scheduling stay in the backend's
-ordinary `.cpp` code. The CUDA subproject uses C++23 with NVCC 13.3 and later,
-or C++20 with NVCC 12–13.2; `CMAKE_CUDA_STANDARD` can select C++20 explicitly.
-The shared graph headers need C++20, and their NVCC test always uses that standard.
-
-The math test executable includes the host graph tests, without a toolkit or
-GPU. They exercise live
-Expr/Param access from headers and header-defined computation nodes composed
-into Expr. With CUDA enabled, `cuda_graph_headers` also checks native node
-construction and invalidation under NVCC, without launching a GPU kernel.
-
-`cuda_ext/host/snippets/dot.cpp` is a minimal interop example. It authors an Expr
-dot product, reads its MatMul descriptor and operand edges, and selects the
-precompiled kernel in `cuda_ext/project/dot.cu`. The callable accepts new tensor
-values on each invocation. Only contiguous float buffers, their length and an
-output pointer cross the C boundary; allocation, copies and synchronization
-stay inside the CUDA launcher. The single-block reduction is a sample kernel.
-
-CUDA defaults to `ENABLE_CUDA_EXT=AUTO`: CMake enables the extension when it
-finds a CUDA 12+ toolkit with NVCC on Linux or Windows. A GPU is only needed to
-run kernels. Use `-DENABLE_CUDA_EXT=OFF` to disable it, or `ON` to require it.
-Existing build directories keep their cached setting; switch them to automatic
-detection with `cmake --preset nix-dev -DENABLE_CUDA_EXT=AUTO`.
-
-Configure, build and run the dot example with:
-
-```sh
-nix develop -c just cuda-dot
-```
-
-Inside the dev shell, `just cuda-dot` is enough. The recipe requires CUDA and
-runs the `run_cuda_dot` CMake target. Set `CUDACXX` or `CUDAToolkit_ROOT` to select
-a toolkit; NVCC on `PATH` and standard install locations are also discovered.
-Set `CUDAHOSTCXX` to override NVCC's host compiler.
-
-The shell picks up an installed `/usr/local/cuda` toolkit. It uses NixOS's managed
-driver directory, detects WSL for its CUDA/DXCore directory, or discovers NVIDIA
-libraries through the host's library cache on other Linux systems. General
-system library directories stay out of Nix's search path. NVCC uses the system
-host compiler; the main project continues to use Clang/libc++.
-
-It prints matching CPU/CUDA results of 32 and 64 before and after a Param update.
-The sample and `cuda_dot_kernel` test return 77 when CUDA is unavailable, which
-CTest reports as skipped. Both build with the `tests` target when CUDA is
-enabled and run through CTest; the sample also belongs to the `snippets` target.
-
-## JIT/CUDA evaluation
-
-CPU evaluation still owns host memory. The shared graph interface provides
-inspection and CPU evaluation; CUDA lowering, execution and scheduling remain to
-be implemented. Keep ownership separate from the representation a backend
-evaluates:
-
-- Graph operations describe tensor values, element types, shapes, and axes.
-  Construction has an intrinsic identity; future expression-level transpose,
-  permutation and indexing operations will need identities too. An arbitrary `apply()` lambda or `updated()` callback
-  is opaque and is not automatically compilable.
-- Lowered buffers need a pointer in the correct address space, an element
-  offset (currently zero), extents, and element strides. `view()` exposes the
-  host pointer and layout today; a CUDA executor must manage device allocations
-  and transfers separately. Do not copy the owning C++ object to a kernel.
-- Shared ownership stays in the host executor. Kernels receive only buffer
-  descriptors. Transpose/permutation can reorder metadata or kernel indexing;
-  a backend that requires contiguous inputs may need to materialize them.
-- Buffer reuse is a backend liveness/aliasing decision, not part of immutable
-  tensor semantics. Immutability does not determine when asynchronous work
-  finishes: the executor must retain buffers until all uses complete, including
-  uses from other CUDA streams.
-
-This separation follows the tensor-to-buffer model described in
-[MLIR bufferization](https://mlir.llvm.org/docs/Bufferization/). Device buffer
-lifetimes must also respect
-[CUDA stream ordering](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__MEMORY__POOLS.html).
+The math test executable includes host tests of these headers, needing no CUDA
+toolkit or GPU. They exercise live Expr/Param access from headers and
+header-defined computation nodes composed into Expr.

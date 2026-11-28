@@ -11,9 +11,6 @@ public:
   }
   int compute() const override { return value; }
   std::size_t dependent_count() const { return dependents.size(); }
-  math::NodeType get_node_type() const override {
-    return math::NodeType::Param;
-  }
   math::NodeDesc describe() const override {
     return {
         math::type_descriptor<int>(), math::ParamDesc{}, {math::Backend::Cpu}};
@@ -33,9 +30,6 @@ public:
   int compute() const override {
     return inputs.evaluate([](int left, int right) { return left + right; });
   }
-  math::NodeType get_node_type() const override {
-    return math::NodeType::IntrinsicOp;
-  }
   math::NodeDesc describe() const override {
     return {math::type_descriptor<int>(),
             math::IntrinsicDesc{math::IntrinsicOpType::Add, {}},
@@ -53,7 +47,6 @@ int main() {
   std::shared_ptr<const GraphNode> node = input;
   auto description = node->describe();
   if (!node->get_children().empty() ||
-      node->get_node_type() != NodeType::Param ||
       !std::holds_alternative<ParamDesc>(description.node) ||
       description.result_type.cpp_type != typeid(int) ||
       std::get<ScalarKind>(description.result_type.value) != ScalarKind::I32)
@@ -81,13 +74,5 @@ int main() {
   input->set(7);
   if (input->evaluate() != 7)
     return 7;
-
-  try {
-    Sum invalid(input, nullptr);
-    return 8;
-  } catch (const std::invalid_argument &) {
-    if (input->dependent_count() != 0)
-      return 9;
-  }
   return 0;
 }

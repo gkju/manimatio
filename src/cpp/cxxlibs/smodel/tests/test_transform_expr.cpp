@@ -14,37 +14,6 @@ import math;
 
 using smodel::Transform;
 
-namespace {
-struct TransformHandle {
-  std::shared_ptr<math::ComputationNode<Transform>> node;
-  using value_type = Transform;
-  auto get_node() const { return node; }
-};
-} // namespace
-
-TEST_CASE("Transform products accept graph handles without evaluate methods",
-          "[smodel][transform][expr]") {
-  using smodel::operator*;
-  STATIC_REQUIRE(math::IsExpr<TransformHandle>);
-  const math::Expr<Transform> constant{Transform::translation(1, 2, 3)};
-  const TransformHandle handle{constant.get_node()};
-  const auto constant_product = handle * Transform::translation(4, 0, 0);
-  REQUIRE(constant_product.get_node()->get_node_type() ==
-          math::NodeType::IntrinsicOp);
-  REQUIRE(constant_product.evaluate()[0, 3] == 5);
-
-  math::Param<Transform> parameter{Transform::uniform_scale(2)};
-  const TransformHandle input{parameter.get_node()};
-  const auto product = input * Transform::translation(3, 0, 0);
-  REQUIRE(product.evaluate()[0, 3] == 6);
-  parameter = Transform::uniform_scale(4);
-  REQUIRE(product.evaluate()[0, 3] == 12);
-
-  REQUIRE_THROWS_AS(TransformHandle{} * Transform{}, std::invalid_argument);
-  REQUIRE_THROWS_AS(Transform{} * TransformHandle{}, std::invalid_argument);
-  REQUIRE_THROWS_AS(input * TransformHandle{}, std::invalid_argument);
-}
-
 TEST_CASE("Transform factories retain parameter dependencies",
           "[smodel][transform][expr]") {
   math::Param<float> angle{0};

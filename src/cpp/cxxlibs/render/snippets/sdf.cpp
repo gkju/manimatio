@@ -43,8 +43,9 @@ int main(int argc, char **argv) try {
   camera.projection = smodel::PerspectiveProjection{0.59};
 
   auto target = render::make_render_target();
+  const auto pattern = render::stratified_pattern(4);
   const auto frame_count = animation.for_each_frame(12, [&](std::size_t i) {
-    render::render_frame(prepared, camera, target);
+    render::render_frame(prepared, camera, target, pattern);
     const auto name = std::format("sphere-{:03}", i);
     render::write_frame(directory / (name + ".exr"), target);
     render::write_frame(directory / "preview" / (name + ".png"), target);
