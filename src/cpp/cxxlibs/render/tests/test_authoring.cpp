@@ -66,6 +66,59 @@ auto render_image(render::PreparedScene &prepared,
 }
 } // namespace
 
+TEST_CASE("Prepared markers follow their final expressions and overlays belong to their scene", "[render][embedding]") {
+  smodel::Animator anim;
+  smodel::Scene scene, always_visible;
+  smodel::EmbeddedVector vec{1};
+  smodel::EmbeddingSet groups{vec};
+  scene.add<smodel::EmbeddingVisualiser>(groups);
+  auto guide = always_visible.AddCircle(1.0);
+  auto seq = anim.subsequence();
+  seq.anim(vec.morph([](double) { return math::Vec3{{2, 0, 0}}; }));
+  scene.add(seq.overlay(guide));
+  auto prepared = render::prepare(scene);
+  REQUIRE(prepared.surfaces.size() == 2);
+  REQUIRE(prepared.surfaces[0].id == vec.element_id(0));
+  auto camera = scene.resolved_camera();
+  for (double time : {2., 0.5, -1., 1.}) {
+    anim.seek(time);
+    REQUIRE(prepared.surfaces[0].world_from_local.evaluate()[0, 3] == (time < 0 ? 0 : time < 1 ? 2 * time : 2));
+    REQUIRE(render_image(prepared, camera, 1, 1)[0, 0][3] == (time < 1 ? 1 : 0));
+  }
+  auto other = render::prepare(always_visible);
+  REQUIRE(render_image(other, camera, 1, 1)[0, 0][3] == 1);
+}
+
+TEST_CASE("Overlay intervals combine and hidden geometry and lights are skipped", "[render][embedding]") {
+  smodel::Animator anim;
+  smodel::Scene scene;
+  auto seq = anim.subsequence();
+  auto wait = [](const auto &) {};
+  const auto first = seq.anim(wait);
+  seq.anim(wait);
+  const auto third = seq.anim(wait);
+  auto radius = math::apply([](double t) {
+    if (t < 0 || (1 <= t && t < 2) || t >= 3) throw std::domain_error("hidden geometry");
+    return 1.;
+  }, anim.t);
+  auto circle = std::make_shared<smodel::Circle>(radius);
+  auto light = std::make_shared<smodel::PointLight>();
+  light->description.intensity = math::apply([](double) -> smodel::SceneColor {
+    throw std::domain_error("visible light");
+  }, anim.t);
+  scene.add(seq.overlay(circle, first));
+  scene.add(seq.overlay(circle, third));
+  scene.add(seq.overlay(light, third));
+  auto prepared = render::prepare(scene);
+  REQUIRE(prepared.surfaces.size() == 1);
+  for (double t : {-1., 0., 1., 3.}) {
+    anim.seek(t);
+    REQUIRE(render_image(prepared, scene.resolved_camera(), 1, 1)[0, 0][3] == (t == 0 ? 1 : 0));
+  }
+  anim.seek(2.);
+  REQUIRE_THROWS_WITH(render_image(prepared, scene.resolved_camera(), 1, 1), "visible light");
+}
+
 TEST_CASE("Rendering uses the replacement for a nonfinite translation", "[render][position]") {
   smodel::Scene scene;
   auto circle = scene.AddCircle();

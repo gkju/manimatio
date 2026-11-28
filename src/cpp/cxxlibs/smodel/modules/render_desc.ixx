@@ -2,6 +2,7 @@ module;
 
 #include <cstddef>
 #include <optional>
+#include <stduuid/uuid.h>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -93,7 +94,13 @@ struct PointLightDesc {
   math::Expr<SceneColor> intensity{SceneColor{1, 1, 1}};
 };
 
-using RenderDescription = std::variant<SurfaceDesc, PointLightDesc>;
+struct PlacedSurfaceDesc {
+  uuids::uuid id;
+  math::Expr<Transform> placement;
+  SurfaceDesc surface;
+};
+
+using RenderDescription = std::variant<SurfaceDesc, PointLightDesc, std::vector<PlacedSurfaceDesc>>;
 template <> struct CapabilityTraits<RenderDescription> {
   using value_type = RenderDescription;
   static constexpr std::string_view name = "smodel.render_description";

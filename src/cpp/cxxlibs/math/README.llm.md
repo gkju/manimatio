@@ -470,6 +470,8 @@ This separates the CPU implementation from future execution scheduling.
 indices...)` returns a copy with that element replaced. Each index is a
 `std::size_t` operand. `Select(condition, yes, no)` exposes all three graph
 edges and evaluates only the branch chosen by the boolean condition.
+`math::select(condition, yes, no)` builds this node. Comparing scalar
+arithmetic expressions with `<` builds a `Less` intrinsic.
 
 Matmul and contraction each stay one semantic intrinsic with operand edges and
 inspectable attributes. Their loops run inside the CPU kernel at evaluation;

@@ -139,6 +139,7 @@ MATH_EXPR_BINARY(operator+, Add)
 MATH_EXPR_BINARY(operator-, Sub)
 MATH_EXPR_BINARY(operator*, Mul)
 MATH_EXPR_BINARY(operator/, Div)
+MATH_EXPR_BINARY(operator<, Less)
 MATH_EXPR_UNARY(operator-, Negate)
 MATH_EXPR_UNARY(sin, Sin)
 MATH_EXPR_UNARY(cos, Cos)
@@ -158,6 +159,12 @@ MATH_EXPR_BINARY(max, Max)
 MATH_EXPR_BINARY(matmul, MatMul)
 #undef MATH_EXPR_UNARY
 #undef MATH_EXPR_BINARY
+
+// Both branches belong to the graph. Evaluation reads only the chosen branch.
+template <typename A, typename B>
+auto select(const Expr<bool> &condition, const A &yes, const B &no) {
+  return make_intrinsic<IntrinsicOpType::Select>(condition, yes, no);
+}
 
 // Match std::min/max's same-type overloads so Expr/Param win lookup.
 template <IsExpr A>

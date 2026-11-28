@@ -116,6 +116,12 @@ template <> struct default_intrinsic<IntrinsicOpType::Select> {
   }
 };
 
+template <> struct default_intrinsic<IntrinsicOpType::Less> {
+  template <typename A, typename B>
+    requires(std::is_arithmetic_v<A> && std::is_arithmetic_v<B>)
+  bool operator()(A a, B b) const { return a < b; }
+};
+
 template <IntrinsicOpType Op, typename... A>
 using intrinsic_result_t = std::remove_cvref_t<
     std::invoke_result_t<default_intrinsic<Op>, const A &...>>;

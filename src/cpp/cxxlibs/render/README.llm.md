@@ -23,7 +23,8 @@ ffmpeg -framerate 12 -i build/frames/sdf-demo/preview/sphere-%03d.png \
 `render::prepare(scene)` asks each object for its optional
 `smodel::RenderDescription`. A surface supplies native geometry and material
 bindings. A point light supplies intensity and uses its transformed origin for
-its position. Preparation retains object UUIDs, world-transform expressions,
+its position. An object can also supply a list of placed surfaces, each with
+its own identity and local placement. Preparation retains object UUIDs, world-transform expressions,
 and the material and geometry inputs. A native `SphereDesc` lowers to the
 exact local field `length(p) - radius`. Other consumers can read the original
 sphere description directly.
@@ -157,8 +158,9 @@ switch formulas together, connect them to the same Param and call
 `param.track(new_formula)`.
 
 `Animator` accepts a shared time Param or creates one at zero. `t` reads
-seconds. A sequence starting at `start` samples `start + i / fps` while
-`i / fps < duration`. It prepares the scene once and restores the previous
+seconds. Frame export samples `start + i / fps` up to the authored timeline end.
+Setting `duration` explicitly selects `[start, start + duration)`. With no
+scheduled clips the default duration is one second. Export prepares the scene once and restores the previous
 clock value or tracked expression when rendering finishes or throws.
 `renderFrames` returns the number of EXRs written, starting at
 `frame-000000.exr`. Stills use the current playhead. EXRs retain float
@@ -172,6 +174,60 @@ Set `use_default_light = false` to render with authored lights alone.
 Defaults are 1920×1080, four samples per axis and 24 fps. Run
 `just snippet render authoring` for a complete example with a moving disk
 and a Typst caption driven by the same clock.
+
+### Embeddings and sequences
+
+```cpp
+smodel::Animator animator;
+auto seq = animator.subsequence();
+smodel::EmbeddedVector vec{1, 2, 3, 4};
+smodel::EmbeddingSet groups{vec};
+groups.use(seq);
+scene.add<smodel::EmbeddingVisualiser>(groups);
+
+auto circle = [](double u) {
+  const double a = 2 * std::numbers::pi * u;
+  return math::Vec3{{std::cos(a), 0, std::sin(a)}};
+};
+seq.anim(vec.morph(circle));
+auto halves = vec.partition({{0, 1}, {2, 3}}, groups);
+seq.anim(groups.pushaway(1.5));
+seq.anim(groups.morphchildren(circle));
+```
+
+Each element starts at `(i, 0, 0)`. Assign any `Expr<Vec3>` to `vec.position(i)`.
+A morph calls the supplied map once per element with `u = double(i) / n`.
+Any Params in the result remain live. Pass `vec.morph(map, coordinates)` to
+choose the samples yourself, including pairs such as `(u, v)` for a surface.
+For an unrestricted path, `vec.morph_to(targets, from)` accepts one starting
+expression per element. For example, a path `velocity * animator.t` interrupted
+at two seconds can start its next clip from `velocity * 2.0`.
+
+`seq.anim(action, 2s)` gives the action one clip. Use `clip.t` for elapsed
+seconds, `clip.T` for absolute seconds, and `clip.progress` for a fraction from
+zero to one. Both clocks hold at the endpoints. A sequence grows with its clips.
+Starting a later sibling fixes the earlier sequence's end. A morph holds its
+target expression after the clip. `scene.add(seq.overlay(guide))` displays any
+ordinary drawable during the latest clip only. Pass a clip or sequence as the
+second argument to `overlay` to use its interval.
+
+Partition indices are relative to the parent view. Lists keep the parent's
+element order. `cyclic_slice(first, count)` wraps at its end and starts at
+`first % size`. At the cursor, `groups.active()` switches from the parent to
+its children. `groups.world_positions()` returns position expressions in the
+original element order. Pushaway measures each child's centroid relative to its
+parent. Coincident centers use directions spread around the XZ plane in
+partition order. Pass explicit directions as the second argument to
+`pushaway` to choose them.
+
+The visualiser uses disks by default. Supply a callable from a value to a
+`SurfaceDesc` for other markers. The embeddings snippet uses numbered Typst
+markers and an independent ring overlay. These commands render its five-second preview.
+
+```sh
+cmake --build --preset nix-dev --target snippet_cxxlib_render_embeddings
+build/nix-dev/snippets/snippet_cxxlib_render_embeddings build/frames/embeddings-preview --preview
+```
 
 ## Colors and images
 

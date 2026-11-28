@@ -170,7 +170,8 @@ enum class IntrinsicOpType : std::uint32_t {
   Hypot,
   ElementAt,
   WithElement,
-  Select
+  Select,
+  Less
 };
 
 constexpr std::string_view intrinsic_name(IntrinsicOpType op) {
@@ -211,6 +212,8 @@ constexpr std::string_view intrinsic_name(IntrinsicOpType op) {
     return "WithElement";
   case IntrinsicOpType::Select:
     return "Select";
+  case IntrinsicOpType::Less:
+    return "Less";
   case IntrinsicOpType::Abs:
     return "Abs";
   case IntrinsicOpType::Pow:

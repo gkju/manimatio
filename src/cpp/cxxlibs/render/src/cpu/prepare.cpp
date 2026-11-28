@@ -28,8 +28,11 @@ PreparedScene prepare(const smodel::Scene &scene) {
       continue;
     auto placement =
         smodel::nearest_world_transform(object).value_or(smodel::Transform{});
-    if (auto *surface = std::get_if<smodel::SurfaceDesc>(&*description)) {
-      if (surface->materials.empty())
+    std::optional<math::Expr<bool>> present;
+    if (auto it = scene.presence.find(object->get_id()); it != scene.presence.end())
+      present = it->second;
+    auto add_surface = [&](const auto &id, math::Expr<smodel::Transform> world, smodel::SurfaceDesc &surface) {
+      if (surface.materials.empty())
         throw std::invalid_argument("A surface needs a material in slot zero");
       std::optional<math::Expr<double>> sphere_radius;
       auto geometry = std::visit(
@@ -43,13 +46,19 @@ PreparedScene prepare(const smodel::Scene &scene) {
             else
               return std::move(shape);
           },
-          surface->geometry);
-      prepared.surfaces.push_back({object->get_id(), std::move(placement), std::move(geometry),
-                                   std::move(surface->materials), std::move(sphere_radius)});
+          surface.geometry);
+      prepared.surfaces.push_back({id, std::move(world), std::move(geometry),
+                                   std::move(surface.materials), std::move(sphere_radius), present});
+    };
+    if (auto *surface = std::get_if<smodel::SurfaceDesc>(&*description)) {
+      add_surface(object->get_id(), placement, *surface);
+    } else if (auto *group = std::get_if<std::vector<smodel::PlacedSurfaceDesc>>(&*description)) {
+      for (auto &item : *group)
+        add_surface(item.id, placement * item.placement, item.surface);
     } else {
       prepared.lights.push_back(
           {object->get_id(), std::move(placement),
-           std::get<smodel::PointLightDesc>(*description)});
+           std::get<smodel::PointLightDesc>(*description), present});
     }
   }
   return prepared;
@@ -141,6 +150,8 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
   std::vector<CompositingOffset> compositing_planes;
   scene.surfaces.reserve(prepared.surfaces.size());
   for (auto &source : prepared.surfaces) {
+    if (source.present && !source.present->evaluate())
+      continue;
     const auto placement = source.world_from_local.evaluate();
     require_affine(placement);
     Surface surface{};
@@ -218,6 +229,8 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
   }
   scene.lights.reserve(prepared.lights.size());
   for (const auto &source : prepared.lights) {
+    if (source.present && !source.present->evaluate())
+      continue;
     const auto placement = source.world_from_local.evaluate();
     require_affine(placement);
     scene.lights.push_back(

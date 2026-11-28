@@ -1,19 +1,20 @@
 module;
 
 #include <algorithm>
-#include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <filesystem>
 #include <format>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <stduuid/uuid.h>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 export module smodel:scene;
+export import :animation;
 export import math;
 import gfx;
 import :obj;
@@ -24,21 +25,6 @@ import :render_desc;
 import :spatial;
 
 export namespace smodel {
-class Animator {
-  math::Param<double> clock_;
-
-public:
-  const math::Expr<double> t; // Seconds, shared with the caller's time Param.
-  std::chrono::duration<double> start{0}, duration{1};
-
-  explicit Animator(math::Param<double> clock = {})
-      : clock_(std::move(clock)), t(clock_) {}
-  void seek(double seconds);
-  // Sample [start, start + duration), then restore the caller's playhead.
-  std::size_t for_each_frame(double fps,
-                             const std::function<void(std::size_t)> &draw);
-};
-
 struct RenderOptions {
   std::size_t width = 1920, height = 1080;
   std::size_t samples_per_axis = 4; // A 4×4 grid traces 16 camera rays per pixel.
@@ -55,6 +41,7 @@ public:
   std::vector<std::shared_ptr<SObj>> objects;
   math::Expr<std::optional<Camera3D>> camera{std::optional<Camera3D>{}};
   bool use_default_light = true;
+  std::unordered_map<uuids::uuid, math::Expr<bool>> presence;
 
   Camera3D resolved_camera() const {
     if (auto current = camera.evaluate())
@@ -69,6 +56,18 @@ public:
       throw std::invalid_argument("Cannot add a null scene object");
     if (std::find(objects.begin(), objects.end(), object) == objects.end())
       objects.push_back(object);
+    presence.erase(object->get_id());
+    return object;
+  }
+  std::shared_ptr<SObj> add(SceneOverlay overlay) {
+    const auto &object = overlay.object;
+    if (!object)
+      throw std::invalid_argument("Cannot overlay a null scene object");
+    if (std::find(objects.begin(), objects.end(), object) == objects.end()) {
+      presence.insert_or_assign(object->get_id(), std::move(overlay.present));
+      objects.push_back(object);
+    } else if (auto it = presence.find(object->get_id()); it != presence.end())
+      it->second = math::select(it->second, true, overlay.present);
     return object;
   }
   template <std::derived_from<SObj> T>
