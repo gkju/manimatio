@@ -184,6 +184,42 @@ TEST_CASE("Invalid memberships leave the active groups and cursor intact", "[smo
   REQUIRE(children[1].world_position(0).evaluate()[2] == Catch::Approx(5.));
 }
 
+TEST_CASE("Pushaway spreads coincident siblings and moves explicit directions verbatim", "[smodel][embedding]") {
+  smodel::Animator anim;
+  smodel::EmbeddedVector ring{0, 1, 2, 3, 4, 5, 6, 7};
+  for (std::size_t i = 0; i < ring.size(); ++i) {
+    const double angle = 2 * std::numbers::pi * double(i) / double(ring.size());
+    ring.position(i) = Vec3{{std::cos(angle), 0, std::sin(angle)}};
+  }
+  smodel::EmbeddingSet groups{ring};
+  groups.use(anim);
+  // Every diametric pair shares the ring's centroid up to rounding.
+  const auto pairs = ring.partition({{0, 4}, {2, 6}, {1, 5}, {3, 7}}, groups);
+  groups.animate(groups.pushaway(1.));
+  anim.seek(1.);
+  std::vector<Vec3> pushed;
+  for (const auto &pair : pairs) {
+    const auto offset = pair.displacement().evaluate();
+    REQUIRE(std::hypot(offset[0], offset[1], offset[2]) == Catch::Approx(1));
+    for (const auto &other : pushed)
+      REQUIRE(std::hypot(offset[0] - other[0], offset[1] - other[1], offset[2] - other[2]) > 1);
+    pushed.push_back(offset);
+  }
+
+  smodel::Animator later;
+  smodel::EmbeddedVector two{0, 1};
+  smodel::EmbeddingSet split{two};
+  split.use(later);
+  const auto halves = two.partition({{0}, {1}}, split);
+  split.animate(split.pushaway(1.5, {Vec3{{0, 0, 2}}, Vec3{}}));
+  later.seek(1.);
+  REQUIRE(halves[0].displacement().evaluate()[2] == 3);
+  const auto still = halves[1].displacement().evaluate();
+  REQUIRE(still[0] == 0);
+  REQUIRE(still[1] == 0);
+  REQUIRE(still[2] == 0);
+}
+
 TEST_CASE("Morph endpoints evaluate only the selected position and release captured roots",
           "[smodel][embedding]") {
   std::weak_ptr<const math::GraphNode> first, last;

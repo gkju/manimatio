@@ -119,6 +119,34 @@ TEST_CASE("Overlay intervals combine and hidden geometry and lights are skipped"
   REQUIRE_THROWS_WITH(render_image(prepared, scene.resolved_camera(), 1, 1), "visible light");
 }
 
+TEST_CASE("The default light depends on authored lights, not on their presence", "[render][lighting]") {
+  smodel::Animator anim;
+  smodel::Scene scene;
+  scene.AddCircle();
+  const auto camera = scene.resolved_camera();
+  auto default_lit = render::prepare(scene);
+  REQUIRE(default_lit.lights.size() == 1);
+  REQUIRE(render_image(default_lit, camera, 1, 1)[0, 0][0] > 0);
+
+  auto seq = anim.subsequence();
+  const auto clip = seq.anim([](const auto &) {});
+  auto light = std::make_shared<smodel::PointLight>();
+  light->translate(0, -2, 0);
+  scene.add(seq.overlay(light, clip));
+  auto prepared = render::prepare(scene);
+  REQUIRE(prepared.lights.size() == 1);
+  for (double t : {-1., 0.5, 1.}) {
+    anim.seek(t);
+    const auto pixel = render_image(prepared, camera, 1, 1)[0, 0];
+    REQUIRE(pixel[3] == 1);
+    REQUIRE((pixel[0] > 0) == (t == 0.5));
+  }
+
+  render::PreparedScene hand_built;
+  hand_built.surfaces = std::move(default_lit.surfaces);
+  REQUIRE(render_image(hand_built, camera, 1, 1)[0, 0][0] == 0);
+}
+
 TEST_CASE("Rendering uses the replacement for a nonfinite translation", "[render][position]") {
   smodel::Scene scene;
   auto circle = scene.AddCircle();

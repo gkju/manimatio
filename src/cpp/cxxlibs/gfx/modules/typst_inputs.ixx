@@ -8,6 +8,7 @@ module;
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -35,7 +36,21 @@ template <typename T> struct TypstBinding {
 } // namespace gfx
 
 namespace gfx::detail {
-std::string utf8_character(char32_t codepoint);
+constexpr std::string utf8_character(char32_t codepoint) {
+  // Surrogates encode UTF-16 pairs; neither half alone is a character.
+  if ((codepoint >= 0xd800 && codepoint <= 0xdfff) || codepoint > 0x10ffff)
+    throw std::invalid_argument(
+        std::format("Invalid Unicode scalar value U+{:04X}", static_cast<std::uint32_t>(codepoint)));
+  const auto byte = [](char32_t bits) { return static_cast<char>(bits); };
+  const auto continuation = [&](int shift) { return byte(0x80 | ((codepoint >> shift) & 0x3f)); };
+  if (codepoint < 0x80)
+    return {byte(codepoint)};
+  if (codepoint < 0x800)
+    return {byte(0xc0 | codepoint >> 6), continuation(0)};
+  if (codepoint < 0x10000)
+    return {byte(0xe0 | codepoint >> 12), continuation(6), continuation(0)};
+  return {byte(0xf0 | codepoint >> 18), continuation(12), continuation(6), continuation(0)};
+}
 
 template <typename T>
 inline constexpr bool copy_typst_range = std::is_array_v<T>;
@@ -76,8 +91,12 @@ template <typename T> TypstValue to_typst_value(const T &value) {
   if constexpr (std::same_as<T, bool> || std::same_as<T, std::string> ||
                 std::same_as<T, TypstJson> || std::same_as<T, TypstValue>)
     return value;
+  // String views and literals are text, not ranges of characters.
+  else if constexpr (std::convertible_to<const T &, std::string_view>)
+    return std::string(std::string_view(value));
   else if constexpr (std::same_as<T, char> || std::same_as<T, char8_t>)
     return std::string(1, static_cast<char>(value));
+  // These satisfy std::integral too; this branch keeps U'Ω' from becoming 937.
   else if constexpr (std::same_as<T, wchar_t> || std::same_as<T, char16_t> ||
                      std::same_as<T, char32_t>)
     return detail::utf8_character(static_cast<char32_t>(value));
@@ -89,8 +108,11 @@ template <typename T> TypstValue to_typst_value(const T &value) {
     return static_cast<std::int64_t>(value);
   } else if constexpr (std::floating_point<T>)
     return static_cast<double>(value);
-  else
+  else {
+    static_assert(!std::ranges::range<T>,
+                  "Typst would receive this range as its formatted text; pass arrays as gfx::TypstJson");
     return std::format("{}", value);
+  }
 }
 
 // Bind one graph input to the key that the document reads from sys.inputs.

@@ -47,14 +47,6 @@ auto invalid_input(const std::exception &error) {
 }
 } // namespace
 
-std::string detail::utf8_character(char32_t codepoint) {
-  try {
-    return static_cast<std::string>(::utf8_character(codepoint));
-  } catch (const rust::Error &error) {
-    throw std::invalid_argument(error.what());
-  }
-}
-
 void TypstSource::format_code(std::format_args args) {
   if (!code_)
     return;

@@ -42,10 +42,13 @@ template <typename T> auto get_node_from(const T &value) {
 }
 
 // The callback runs on the CPU at evaluation time. Its inputs remain visible in the graph.
+// A returned reference is copied while the argument temporaries are still alive.
 template <typename F, typename... Args>
+  requires std::invocable<const std::decay_t<F> &, expr_value_t<Args>...> &&
+           (!std::is_void_v<std::invoke_result_t<const std::decay_t<F> &, expr_value_t<Args>...>>)
 auto apply(F &&function, const Args &...args) {
-  using R =
-      std::invoke_result_t<const std::decay_t<F> &, expr_value_t<Args>...>;
+  using R = std::remove_cvref_t<
+      std::invoke_result_t<const std::decay_t<F> &, expr_value_t<Args>...>>;
   auto input_nodes = std::make_tuple(get_node_from(args)...);
 
   auto node =
@@ -162,7 +165,8 @@ MATH_EXPR_BINARY(matmul, MatMul)
 
 // Both branches belong to the graph. Evaluation reads only the chosen branch.
 template <typename A, typename B>
-auto select(const Expr<bool> &condition, const A &yes, const B &no) {
+auto select(const Expr<bool> &condition, const A &yes, const B &no)
+    -> decltype(make_intrinsic<IntrinsicOpType::Select>(condition, yes, no)) {
   return make_intrinsic<IntrinsicOpType::Select>(condition, yes, no);
 }
 

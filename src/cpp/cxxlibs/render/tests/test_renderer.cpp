@@ -309,6 +309,66 @@ TEST_CASE("Empty fields and zero-radius spheres leave other surfaces visible", "
   REQUIRE(center_pixel(prepared, camera)[0] > 0);
 }
 
+TEST_CASE("Animated radii hide a disk or sphere at or below zero and reject nonfinite values",
+          "[render][scene]") {
+  math::Param<double> radius{-1e-9};
+  smodel::Scene disk;
+  disk.AddCircle(radius);
+  smodel::Scene sphere;
+  sphere.AddSphere(radius);
+  const auto camera = disk.resolved_camera();
+  for (auto *scene : {&disk, &sphere}) {
+    auto prepared = render::prepare(*scene);
+    radius = -1e-9;
+    REQUIRE(center_pixel(prepared, camera)[3] == 0);
+    radius = 0.5;
+    REQUIRE(center_pixel(prepared, camera)[3] == 1);
+    radius = std::numeric_limits<double>::quiet_NaN();
+    REQUIRE_THROWS_AS(center_pixel(prepared, camera), std::invalid_argument);
+    radius = std::numeric_limits<double>::infinity();
+    REQUIRE_THROWS_AS(center_pixel(prepared, camera), std::invalid_argument);
+  }
+  render::PreparedScene hand_built;
+  hand_built.surfaces.push_back({{}, Transform{}, smodel::DiskDesc{radius}, {smodel::Emission{}}, {}});
+  radius = -1;
+  REQUIRE(center_pixel(hand_built, camera)[3] == 0);
+  radius = std::numeric_limits<double>::quiet_NaN();
+  REQUIRE_THROWS_AS(center_pixel(hand_built, camera), std::invalid_argument);
+
+  // Group items share their object's presence; an empty item must not hide its siblings.
+  auto sphere_item = [](double r) {
+    return smodel::PlacedSurfaceDesc{{}, Transform{}, {smodel::SphereDesc{r}, {smodel::Emission{}}}};
+  };
+  auto group = std::make_shared<RenderOnlyObject>(
+      std::vector<smodel::PlacedSurfaceDesc>{sphere_item(0), sphere_item(1)});
+  auto prepared = render::prepare(smodel::Scene{{group}});
+  REQUIRE(center_pixel(prepared, camera)[3] == 1);
+
+  auto inverted = surface(smodel::RectangleDesc{{math::Vec2{}, math::Vec2{{-1, 1}}}}, smodel::Emission{});
+  REQUIRE_THROWS_AS(render::prepare(smodel::Scene{{inverted}}), std::invalid_argument);
+}
+
+TEST_CASE("A drawing flattened along its normal keeps its picture", "[render][scene]") {
+  smodel::Scene scene;
+  scene.AddCircle()->scale(1, 0, 1);
+  auto disk = render::prepare(scene);
+  REQUIRE(center_pixel(disk, scene.resolved_camera())[3] == 1);
+
+  math::Param<double> width{1}, depth{1};
+  auto floor = surface(smodel::RectangleDesc{}, smodel::Diffuse{SceneColor{1, 1, 1}});
+  floor->scale(width, 1, depth);
+  auto light = std::make_shared<smodel::PointLight>();
+  light->translate(0, 0, 2);
+  auto prepared = render::prepare(smodel::Scene{{floor, light}});
+  const auto camera = camera_above();
+  const auto lit = center_pixel(prepared, camera)[0];
+  REQUIRE(lit > 0);
+  depth = 0;
+  REQUIRE(center_pixel(prepared, camera)[0] == Catch::Approx(lit));
+  width = 0;
+  REQUIRE(center_pixel(prepared, camera)[3] == 0);
+}
+
 TEST_CASE("Escaping rays can march to an infinite far clip", "[render][sdf]") {
   smodel::render_desc_t geometry = smodel::SphereDesc{};
   SECTION("exact distance") {}

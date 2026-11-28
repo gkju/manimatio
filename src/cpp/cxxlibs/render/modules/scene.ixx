@@ -37,8 +37,7 @@ struct PreparedScene {
     math::Expr<smodel::Transform> world_from_local;
     Geometry geometry;
     std::vector<smodel::Material> materials;
-    // Retain a native sphere's radius so an empty sphere can skip ray marching.
-    std::optional<math::Expr<double>> sphere_radius;
+    // prepare folds a sphere's radius into this: a nonpositive radius hides it.
     std::optional<math::Expr<bool>> present;
   };
   struct PointLight {
@@ -48,8 +47,8 @@ struct PreparedScene {
     std::optional<math::Expr<bool>> present;
   };
   std::vector<Surface> surfaces;
+  // prepare adds smodel::default_light() here when the scene authors no light.
   std::vector<PointLight> lights;
-  bool use_default_light = false;
 };
 
 struct MarchSettings {

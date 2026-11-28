@@ -116,10 +116,22 @@ template <> struct default_intrinsic<IntrinsicOpType::Select> {
   }
 };
 
+// The integer types std::cmp_less accepts: no bool and no character types.
+template <typename T>
+concept StandardInteger =
+    std::integral<T> && !std::same_as<T, bool> && !std::same_as<T, char> && !std::same_as<T, wchar_t> &&
+    !std::same_as<T, char8_t> && !std::same_as<T, char16_t> && !std::same_as<T, char32_t>;
+
 template <> struct default_intrinsic<IntrinsicOpType::Less> {
   template <typename A, typename B>
     requires(std::is_arithmetic_v<A> && std::is_arithmetic_v<B>)
-  bool operator()(A a, B b) const { return a < b; }
+  bool operator()(A a, B b) const {
+    // A raw < converts a negative signed operand to a huge unsigned value.
+    if constexpr (StandardInteger<A> && StandardInteger<B>)
+      return std::cmp_less(a, b);
+    else
+      return a < b;
+  }
 };
 
 template <IntrinsicOpType Op, typename... A>

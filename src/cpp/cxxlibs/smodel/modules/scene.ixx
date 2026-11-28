@@ -36,6 +36,12 @@ inline Camera3D default_camera() {
           OrthographicProjection{}};
 }
 
+// From about 8.4 units away, an intensity of 150 shades a default Diffuse at the
+// origin, facing the default camera, to roughly 0.4 scene-linear.
+inline std::pair<Transform, PointLightDesc> default_light() {
+  return {Transform::translation(-3.0, -6.0, 5.0), {SceneColor{150, 150, 150}}};
+}
+
 class Scene {
 public:
   std::vector<std::shared_ptr<SObj>> objects;

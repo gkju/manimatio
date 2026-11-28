@@ -3,7 +3,7 @@ mod esdt;
 use chrono::{Datelike, Local};
 use std::borrow::Cow;
 use std::sync::LazyLock;
-use typst::diag::{FileError, FileResult, SourceResult};
+use typst::diag::{FileError, FileResult, SourceDiagnostic, SourceResult};
 use typst::foundations::{Bytes, Datetime, Dict, Value};
 use typst::layout::PagedDocument;
 use typst::syntax::{FileId, Source, VirtualPath};
@@ -48,7 +48,6 @@ pub mod ffi {
         fn layout_typst(code: &str) -> TypstLayoutResult;
         type TypstInputs;
         fn new_typst_inputs() -> Box<TypstInputs>;
-        fn utf8_character(codepoint: u32) -> Result<String>;
         fn set_bool(self: &mut TypstInputs, name: &str, value: bool);
         fn set_int(self: &mut TypstInputs, name: &str, value: i64);
         fn set_float(self: &mut TypstInputs, name: &str, value: f64);
@@ -282,12 +281,6 @@ pub fn new_typst_inputs() -> Box<TypstInputs> {
     Box::new(TypstInputs(Dict::new()))
 }
 
-pub fn utf8_character(codepoint: u32) -> Result<String, String> {
-    char::from_u32(codepoint)
-        .map(|ch| ch.to_string())
-        .ok_or_else(|| format!("Invalid Unicode scalar value U+{codepoint:04X}"))
-}
-
 impl TypstInputs {
     pub fn set_bool(&mut self, name: &str, value: bool) {
         self.0.insert(name.into(), Value::Bool(value));
@@ -342,7 +335,23 @@ fn layout_first_page(code: &str, inputs: Option<Dict>) -> ffi::TypstLayoutResult
             svg: String::new(),
             width_pt: 0.0,
             height_pt: 0.0,
-            error: format!("{:?}", errs),
+            error: describe(&errs),
         },
     }
+}
+
+// No line numbers: the C++ side may prepend page settings, which would shift them off the caller's source.
+fn describe(errors: &[SourceDiagnostic]) -> String {
+    errors
+        .iter()
+        .map(|diagnostic| {
+            let mut text = diagnostic.message.to_string();
+            for hint in &diagnostic.hints {
+                text += "\nhint: ";
+                text += hint;
+            }
+            text
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

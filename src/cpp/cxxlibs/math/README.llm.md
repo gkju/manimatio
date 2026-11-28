@@ -88,7 +88,9 @@ synchronization.
 Store immutable tensors in expression nodes. Assign a finished snapshot to a
 `Param` to invalidate dependents once; editing a separate working value does not
 alter parameters, cached results, or previously evaluated snapshots. Callbacks
-used by `math::apply` must depend only on their declared graph inputs.
+used by `math::apply` must depend only on their declared graph inputs. The
+result type drops references and cv-qualifiers, so a callback returning
+`const T &` yields an `Expr<T>` holding a copy; a void callback is rejected.
 Both `p = value` and `p.set(value)` update the existing parameter node; they do
 not replace the node or disconnect its dependents.
 
@@ -470,8 +472,10 @@ This separates the CPU implementation from future execution scheduling.
 indices...)` returns a copy with that element replaced. Each index is a
 `std::size_t` operand. `Select(condition, yes, no)` exposes all three graph
 edges and evaluates only the branch chosen by the boolean condition.
-`math::select(condition, yes, no)` builds this node. Comparing scalar
-arithmetic expressions with `<` builds a `Less` intrinsic.
+`math::select(condition, yes, no)` builds this node; branches of different
+value types leave `select` out of overload resolution. Comparing scalar
+arithmetic expressions with `<` builds a `Less` intrinsic. Integers of mixed
+signedness compare by value (`std::cmp_less`), so `Expr<int>{-1} < 1u` holds.
 
 Matmul and contraction each stay one semantic intrinsic with operand edges and
 inspectable attributes. Their loops run inside the CPU kernel at evaluation;

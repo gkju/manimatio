@@ -136,6 +136,12 @@ template <Op Operation, typename R, typename... A>
 concept DefaultIntrinsic = requires(const A &...values) {
   math::make_intrinsic<Operation, R>(values...);
 };
+template <typename A, typename B>
+concept Selectable = requires(const math::Expr<bool> &condition, const A &yes, const B &no) {
+  math::select(condition, yes, no);
+};
+template <typename F, typename... A>
+concept Applicable = requires(F function, const A &...args) { math::apply(function, args...); };
 
 auto walk(const std::shared_ptr<const math::GraphNode> &root) {
   std::vector<std::shared_ptr<const math::GraphNode>> nodes{root};
@@ -183,6 +189,45 @@ TEST_CASE("Select exposes both branches and only evaluates the chosen one", "[ma
   condition = true;
   REQUIRE(choice.evaluate() == 3);
   REQUIRE(calls == 1);
+  STATIC_REQUIRE(Selectable<math::Expr<int>, int>);
+  STATIC_REQUIRE_FALSE(Selectable<math::Expr<int>, std::string>);
+  STATIC_REQUIRE_FALSE(Selectable<math::Expr<int>, double>);
+}
+
+TEST_CASE("A clean Select never returns a stale value from a branch updated while unchosen", "[math][intrinsics]") {
+  math::Param<bool> condition{false};
+  math::Param<int> input{1};
+  int calls = 0;
+  auto choice = math::select(condition,
+                             math::apply(
+                                 [&](int value) {
+                                   ++calls;
+                                   return value;
+                                 },
+                                 input),
+                             0);
+  REQUIRE(choice.evaluate() == 0);
+  // The unchosen branch is still dirty, so the second update stops there.
+  input = 2;
+  input = 3;
+  condition = true;
+  REQUIRE(choice.evaluate() == 3);
+  REQUIRE(calls == 1);
+  condition = false;
+  REQUIRE(choice.evaluate() == 0);
+  input = 4;
+  input = 5;
+  condition = true;
+  REQUIRE(choice.evaluate() == 5);
+  REQUIRE(calls == 2);
+}
+
+TEST_CASE("Less compares integers of mixed signedness by value", "[math][intrinsics]") {
+  REQUIRE((math::Expr<int>{-1} < 1u).evaluate());
+  REQUIRE_FALSE((math::Expr<unsigned>{1u} < -1).evaluate());
+  REQUIRE((math::Expr<long long>{-1} < std::uint64_t{0}).evaluate());
+  REQUIRE((math::Expr<double>{-0.5} < 0u).evaluate());
+  REQUIRE((math::Expr<bool>{false} < true).evaluate());
 }
 
 TEST_CASE("Descriptors retain numeric widths and exact host representations",
@@ -849,6 +894,20 @@ TEST_CASE("Opaque invocation preserves value category and cache ownership",
   text = std::string("next");
   REQUIRE(expression.evaluate() == "next!");
   REQUIRE(text.get() == "next");
+
+  // Results decay, so a reference into an argument is copied before the argument dies.
+  auto echoed = math::apply([](const std::string &s) -> const std::string & { return s; }, text);
+  STATIC_REQUIRE(std::same_as<decltype(echoed), math::Expr<std::string>>);
+  REQUIRE(echoed.evaluate() == "next");
+  const std::string greeting = "hello";
+  auto borrowed = math::apply([&](int) -> const std::string & { return greeting; }, math::Expr<int>{0});
+  STATIC_REQUIRE(std::same_as<decltype(borrowed), math::Expr<std::string>>);
+  REQUIRE(borrowed.evaluate() == "hello");
+  auto constant = math::apply([](std::string value) -> const std::string { return value + "?"; }, text);
+  STATIC_REQUIRE(std::same_as<decltype(constant), math::Expr<std::string>>);
+  REQUIRE(constant.evaluate() == "next?");
+  auto discard = [](int) {};
+  STATIC_REQUIRE_FALSE(Applicable<decltype(discard), math::Expr<int>>);
 }
 
 TEST_CASE("Value casts share matching nodes and distinguish scalar from "

@@ -99,6 +99,13 @@ TEST_CASE("Typst errors are surfaced as ADT errors", "[gfx][typst]") {
   REQUIRE_FALSE(layout.has_value());
   REQUIRE(layout.error().stage == gfx::TypstErrorStage::Compile);
   REQUIRE_FALSE(layout.error().message.empty());
+  const auto unknown = gfx::typst("$abc$").layout();
+  REQUIRE_FALSE(unknown);
+  const auto &diagnostic = unknown.error().message;
+  INFO(diagnostic);
+  REQUIRE(diagnostic.starts_with("unknown variable: abc\nhint: "));
+  REQUIRE(diagnostic.find("`a b c`") != std::string::npos);
+  REQUIRE(diagnostic.find("SourceDiagnostic") == std::string::npos);
 
   auto invalid_dpi = gfx::typst(fixed_page_typst()).layout().value().rgba(0.0f);
   REQUIRE_FALSE(invalid_dpi.has_value());
@@ -165,6 +172,17 @@ TEST_CASE("Named Typst inputs distinguish characters from byte-sized integers",
   unit = 'h';
   REQUIRE(std::get<std::string>(label.evaluate().inputs().at("unit")) == "h");
   REQUIRE_THROWS_AS(gfx::to_typst_value(char16_t{0xd800}), std::invalid_argument);
+  REQUIRE_THROWS_AS(gfx::to_typst_value(char32_t{0x110000}), std::invalid_argument);
+  // The last code point of each UTF-8 length.
+  REQUIRE(std::get<std::string>(gfx::to_typst_value(U'\x7f')) == "\x7f");
+  REQUIRE(std::get<std::string>(gfx::to_typst_value(U'߿')) == "߿");
+  REQUIRE(std::get<std::string>(gfx::to_typst_value(u'￿')) == "￿");
+  REQUIRE(std::get<std::string>(gfx::to_typst_value(U'\U0010ffff')) == "\U0010ffff");
+  REQUIRE(std::get<std::string>(gfx::to_typst_value(std::string_view{"ab"})) == "ab");
+  REQUIRE(std::get<std::string>(gfx::to_typst_value("ab")) == "ab");
+  math::Param<std::string_view> symbol{"kg"};
+  const auto bound = gfx::typst("").with_inputs(gfx::typst_input("symbol", symbol));
+  REQUIRE(std::get<std::string>(bound.evaluate().inputs().at("symbol")) == "kg");
 }
 struct Phase {
   double radians{};
@@ -215,12 +233,8 @@ TEST_CASE("Typst formatting retains its explicit graph operands and owns "
   int samples[]{3, 5};
   auto values = gfx::typst("{} {} {}", samples, std::span{samples},
                            std::initializer_list<int>{1, 2});
-  auto bound = gfx::typst("").with_inputs(
-      gfx::typst_input("samples", std::span<int>{samples}));
   samples[0] = 8;
   REQUIRE(values.evaluate().code() == "[3, 5] [3, 5] [1, 2]");
-  REQUIRE(std::get<std::string>(bound.evaluate().inputs().at("samples")) ==
-          "[3, 5]");
   math::Param caption{gfx::typst("Hello")};
   STATIC_REQUIRE(
       std::is_same_v<decltype(caption), math::Param<gfx::TypstSource>>);

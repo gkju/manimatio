@@ -229,12 +229,48 @@ template <typename T> class EmbeddingSet {
     };
   }
 
-  static Position push_direction(const Position &delta, std::size_t index, std::size_t count) {
+  static Position push_direction(const Position &delta, std::size_t sibling, std::size_t siblings) {
     auto axis = [&](std::size_t i) { return math::make_intrinsic<math::IntrinsicOpType::ElementAt>(delta, i); };
     const auto length = math::hypot(math::hypot(axis(0), axis(1)), axis(2));
-    const double angle = 2 * std::numbers::pi * double(index) / double(count);
+    const double angle = 2 * std::numbers::pi * double(sibling) / double(siblings);
     const math::Vec3 fallback{{std::cos(angle), 0, std::sin(angle)}};
-    return math::select(0.0 < length, delta / length, fallback);
+    // Symmetric splits leave centroids equal up to rounding; normalising that noise picks arbitrary axes.
+    return math::select(1e-9 < length, delta / length, fallback);
+  }
+
+  // Each leaf moves away from its parent's centroid. The root has no parent to leave.
+  std::vector<std::optional<Position>> centroid_pushes(const math::Expr<double> &distance) const {
+    const auto positions = placed_elements();
+    std::map<const Group *, Position> centers;
+    auto centroid = [&](const Group &group) {
+      if (const auto it = centers.find(&group); it != centers.end())
+        return it->second;
+      // A balanced sum keeps a large group's expression tree shallow.
+      auto sum = [&](this const auto &sum, std::span<const std::size_t> indices) -> Position {
+        if (indices.size() == 1)
+          return *positions[indices.front()];
+        const auto half = indices.size() / 2;
+        return sum(indices.first(half)) + sum(indices.subspan(half));
+      };
+      auto center = sum(group.indices) / double(group.indices.size());
+      centers.emplace(&group, center);
+      return center;
+    };
+    const auto &leaves = groups_->leaves;
+    std::map<const Group *, std::size_t> siblings, placed;
+    for (const auto &leaf : leaves)
+      if (leaf != root())
+        ++siblings[leaf.group_->parent.get()];
+    std::vector<std::optional<Position>> pushes(leaves.size());
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+      if (leaves[i] == root())
+        continue;
+      const auto &group = *leaves[i].group_;
+      const auto *parent = group.parent.get();
+      const auto direction = push_direction(centroid(group) - centroid(*parent), placed[parent]++, siblings[parent]);
+      pushes[i] = direction * distance;
+    }
+    return pushes;
   }
 
 public:
@@ -263,44 +299,25 @@ public:
     });
   }
 
+  // Explicit directions are used verbatim, so their lengths scale the distance per group.
   [[nodiscard]] Animation pushaway(math::Expr<double> distance = 1.0,
                                    std::vector<Position> directions = {}) const {
     return [set = *this, distance, directions = std::move(directions)](const AnimationClip &clip) {
       const auto &leaves = set.groups_->leaves;
       if (!directions.empty() && directions.size() != leaves.size())
         throw std::invalid_argument("Pushaway needs one direction per group");
-      const auto positions = directions.empty() ? set.placed_elements() : std::vector<std::optional<Position>>{};
-      std::map<const Group *, Position> centers;
-      auto centroid = [&](const Group &group) {
-        if (const auto it = centers.find(&group); it != centers.end())
-          return it->second;
-        // A balanced sum keeps a large group's expression tree shallow.
-        auto sum = [&](this const auto &sum, std::span<const std::size_t> indices) -> Position {
-          if (indices.size() == 1)
-            return *positions[indices.front()];
-          const auto half = indices.size() / 2;
-          return sum(indices.first(half)) + sum(indices.subspan(half));
-        };
-        auto center = sum(group.indices) / double(group.indices.size());
-        centers.emplace(&group, center);
-        return center;
-      };
-      // All centroids refer to the positions captured before this push.
-      std::vector<Position> offsets;
-      for (std::size_t i = 0; i < leaves.size(); ++i) {
-        const auto &leaf = leaves[i];
-        const auto &group = *leaf.group_;
-        if (directions.empty() && leaf == set.root()) {
-          offsets.push_back(group.displacement);
-          continue;
-        }
-        const auto delta = directions.empty() ? centroid(group) - centroid(*group.parent) : directions[i];
-        const auto direction = push_direction(delta, i, leaves.size());
-        offsets.push_back(clip.morph(group.displacement, group.displacement,
-                                     group.displacement + direction * distance));
-      }
+      // Compute every push before moving a group: all centroids refer to the positions before this push.
+      std::vector<std::optional<Position>> pushes;
+      if (directions.empty())
+        pushes = set.centroid_pushes(distance);
+      else
+        for (const auto &direction : directions)
+          pushes.emplace_back(direction * distance);
       for (std::size_t i = 0; i < leaves.size(); ++i)
-        leaves[i].group_->displacement = std::move(offsets[i]);
+        if (pushes[i]) {
+          auto &displacement = leaves[i].group_->displacement;
+          displacement = clip.morph(displacement, displacement, displacement + *pushes[i]);
+        }
     };
   }
 };

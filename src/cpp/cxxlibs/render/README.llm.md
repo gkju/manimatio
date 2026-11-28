@@ -89,9 +89,14 @@ NaN indicates an invalid field. A zero with no measurable gradient has no
 surface normal and gives a miss for both camera and shadow rays.
 
 The CPU renderer skips a surface while one or more placement axes have collapsed.
-A sphere with a finite, nonpositive radius also contributes no coverage. Other
-surface placements need an invertible affine transform. The intersector subtracts
-the object's world origin before applying its inverse linear transform. This
+A drawing (rectangle, disk or Typst page) is placed by its in-plane axes alone,
+so a zero scale along its normal keeps it visible; it is skipped only when
+those axes span no area. A sphere or disk whose radius, or a Typst page whose
+size, is zero or negative is hidden for that frame, so an animated extent may
+pass through zero. A nonfinite radius or page size is an error, and `prepare`
+rejects a `RectangleDesc` with negative or nonfinite bounds. Other surface
+placements need an invertible affine transform. The intersector subtracts the
+object's world origin before applying its inverse linear transform. This
 preserves local detail when the object and camera are far from the world origin.
 It normalizes each local SDF ray, marches in local units, and converts the hit
 back to the incoming ray parameter. Rectangles intersect their local XY plane
@@ -174,7 +179,9 @@ apply the OpenColorIO sRGB display view.
 
 `scene.camera` is an `Expr<std::optional<Camera3D>>` evaluated for each frame.
 An empty value selects an orthographic front view from (0, −10, 0), with world
-+Z up. A scene with no authored lights uses a point light at (−3, −6, 5).
++Z up. A scene that authors no light gets `smodel::default_light()`, intensity
+150 at (−3, −6, 5). Authored lights count even while presence hides them, so a
+scene whose only light is an overlay is unlit outside that overlay's clip.
 Set `use_default_light = false` to render with authored lights alone.
 Defaults are 1920×1080, four samples per axis and 24 fps. Run
 `just snippet render authoring` for a complete example with a moving disk
@@ -220,10 +227,12 @@ Partition indices are relative to the parent view. Lists keep the parent's
 element order. `cyclic_slice(first, count)` wraps at its end and starts at
 `first % size`. At the cursor, `groups.active()` switches from the parent to
 its children. `groups.world_positions()` returns position expressions in the
-original element order. Pushaway measures each child's centroid relative to its
-parent. Coincident centers use directions spread around the XZ plane in
-partition order. Pass explicit directions as the second argument to
-`pushaway` to choose them.
+original element order. Pushaway moves each child `distance` along the unit
+direction from its parent's centroid to its own. A child whose centroid lies
+within 1e-9 of its parent's instead takes a direction spread around the XZ plane
+by its order among its sibling groups. Explicit directions, one per group, are
+used verbatim as `direction * distance`: a zero direction leaves its group in
+place, and a longer one pushes further.
 
 The visualiser uses disks by default. Supply a callable from a value to a
 `SurfaceDesc` for other markers. The embeddings snippet uses numbered Typst
@@ -638,7 +647,11 @@ auto formula = scene.AddTypst(
 
 Booleans, integers, floating-point numbers and strings retain their Typst types.
 Character inputs supply text. For a character spanning multiple UTF-8 bytes, pass
-a UTF-8 `std::string` or a `char32_t`. Signed and unsigned bytes remain integers.
+a UTF-8 `std::string` or a `char32_t`; `wchar_t`, `char16_t` and `char32_t`
+are encoded in C++, and a lone surrogate or a value past U+10FFFF throws
+`std::invalid_argument`. Signed and unsigned bytes remain integers. String views
+and string literals supply text, but binding any other range (an array, span or
+vector) is a compile error, since Typst would receive its formatted text.
 `gfx::TypstJson` carries arrays, dictionaries and null through Typst's JSON
 conversion, preserving dictionary key order. A user type can provide a
 `std::formatter` for text, or a `to_typst_value(const T&)` overload

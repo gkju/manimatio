@@ -17,9 +17,28 @@ import math;
 import smodel;
 
 namespace render {
+// Animated extents may pass through zero, so a nonpositive one hides the surface for that frame.
+static bool positive_extent(double extent) {
+  if (!std::isfinite(extent))
+    throw std::invalid_argument("Surface extents must be finite");
+  return extent > 0;
+}
+
+// select is lazy, so a surface hidden by its presence never evaluates its radius.
+static math::Expr<bool> shown_while_positive(const std::optional<math::Expr<bool>> &present,
+                                             const math::Expr<double> &radius) {
+  auto positive = math::apply(positive_extent, radius);
+  return present ? math::select(*present, positive, false) : positive;
+}
+
+static void require_bounds(const smodel::Rect &rect) {
+  for (std::size_t axis = 0; axis < 2; ++axis)
+    if (!std::isfinite(rect.center[axis]) || !std::isfinite(rect.size[axis]) || rect.size[axis] < 0)
+      throw std::invalid_argument("Plane bounds must be finite and nonnegative");
+}
+
 PreparedScene prepare(const smodel::Scene &scene) {
   PreparedScene prepared;
-  prepared.use_default_light = scene.use_default_light;
   for (const auto &object : scene.objects) {
     if (!object)
       throw std::invalid_argument("Scene contains a null object");
@@ -34,13 +53,17 @@ PreparedScene prepare(const smodel::Scene &scene) {
     auto add_surface = [&](const auto &id, math::Expr<smodel::Transform> world, smodel::SurfaceDesc &surface) {
       if (surface.materials.empty())
         throw std::invalid_argument("A surface needs a material in slot zero");
-      std::optional<math::Expr<double>> sphere_radius;
+      // Group items share the object's presence, so each sphere folds its own radius into a copy.
+      auto shown = present;
       auto geometry = std::visit(
           [&](auto &shape) -> PreparedScene::Geometry {
             using Shape = std::decay_t<decltype(shape)>;
             if constexpr (std::is_same_v<Shape, smodel::SphereDesc>) {
-              sphere_radius = shape.radius;
+              shown = shown_while_positive(shown, shape.radius);
               return smodel::to_sdf(shape);
+            } else if constexpr (std::is_same_v<Shape, smodel::RectangleDesc>) {
+              require_bounds(shape.rect);
+              return std::move(shape);
             } else if constexpr (std::is_same_v<Shape, smodel::TypstDesc>)
               return cpu::prepare_typst(shape);
             else
@@ -48,7 +71,7 @@ PreparedScene prepare(const smodel::Scene &scene) {
           },
           surface.geometry);
       prepared.surfaces.push_back({id, std::move(world), std::move(geometry),
-                                   std::move(surface.materials), std::move(sphere_radius), present});
+                                   std::move(surface.materials), std::move(shown)});
     };
     if (auto *surface = std::get_if<smodel::SurfaceDesc>(&*description)) {
       add_surface(object->get_id(), placement, *surface);
@@ -60,6 +83,11 @@ PreparedScene prepare(const smodel::Scene &scene) {
           {object->get_id(), std::move(placement),
            std::get<smodel::PointLightDesc>(*description), present});
     }
+  }
+  // Authored lights count even while presence hides them, so lighting cannot jump at a clip boundary.
+  if (prepared.lights.empty() && scene.use_default_light) {
+    auto [placement, light] = smodel::default_light();
+    prepared.lights.push_back({{}, std::move(placement), std::move(light), {}});
   }
   return prepared;
 }
@@ -145,6 +173,46 @@ static CompositingOffset compositing_offset_for(const Surface &surface, std::vec
   return offset;
 }
 
+static bool has_area(const smodel::Rect &rect) {
+  bool area = true;
+  for (std::size_t axis = 0; axis < 2; ++axis) {
+    if (!std::isfinite(rect.center[axis]))
+      throw std::invalid_argument("Plane bounds must be finite");
+    area &= positive_extent(rect.size[axis]);
+  }
+  return area;
+}
+
+// Dividing by the largest component first keeps tiny or huge vectors from
+// underflowing or overflowing on their way to unit length.
+static std::optional<math::Vec3> direction(math::Vec3 v) {
+  const double scale = std::max({std::abs(v[0]), std::abs(v[1]), std::abs(v[2])});
+  if (!(scale > 0))
+    return std::nullopt;
+  v = v / scale;
+  return v / length(v);
+}
+
+// Only the in-plane axes place a drawing, so zero scale along its normal must not hide it.
+// With the unit normal as the third axis, row 2 of the inverse is that normal, and the
+// hit distance, in-plane coordinates and shading normal of every drawing with area are unchanged.
+static bool replace_normal_axis(math::Matrix<double, 3, 3> &linear) {
+  auto axis = [&](std::size_t column) {
+    return direction(math::Vec3{{linear[0, column], linear[1, column], linear[2, column]}});
+  };
+  const auto u = axis(0), v = axis(1);
+  if (!u || !v)
+    return false;
+  const auto normal = direction(math::Vec3{{(*u)[1] * (*v)[2] - (*u)[2] * (*v)[1],
+                                            (*u)[2] * (*v)[0] - (*u)[0] * (*v)[2],
+                                            (*u)[0] * (*v)[1] - (*u)[1] * (*v)[0]}});
+  if (!normal)
+    return false;
+  for (std::size_t row = 0; row < 3; ++row)
+    linear[row, 2] = (*normal)[row];
+  return true;
+}
+
 RenderScene evaluate_scene(PreparedScene &prepared) {
   RenderScene scene;
   std::vector<CompositingOffset> compositing_planes;
@@ -157,13 +225,6 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
     Surface surface{};
     surface.world_origin = placement.translation_part();
     surface.world_from_local = placement.linear_part();
-    if (source.sphere_radius) {
-      const auto radius = source.sphere_radius->evaluate();
-      if (!std::isfinite(radius))
-        throw std::invalid_argument("Sphere radius must be finite");
-      if (radius <= 0)
-        continue;
-    }
     if (auto *field = std::get_if<smodel::SdfRenderDesc>(&source.geometry)) {
       surface.geometry = std::ref(*field);
     } else {
@@ -176,10 +237,15 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
       };
       if (const auto *rectangle =
               std::get_if<smodel::RectangleDesc>(&source.geometry)) {
+        // prepare rejected negative and nonfinite bounds.
         plane.bounds = rectangle->rect;
+        if (plane.bounds.size[0] == 0 || plane.bounds.size[1] == 0)
+          continue;
       } else if (const auto *disk =
                      std::get_if<smodel::DiskDesc>(&source.geometry)) {
         const double radius = disk->radius.evaluate();
+        if (!positive_extent(radius))
+          continue;
         plane.disk_radius = radius;
         plane.bounds.size = math::Vec2{{2 * radius, 2 * radius}};
         // A drawing faces forward in XZ. The plane intersector works in XY.
@@ -189,19 +255,12 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
             std::get<math::Expr<PreparedScene::RasterPage>>(source.geometry)
                 .evaluate();
         plane.bounds = page.frame.rect;
-        if (page.image.width() == 0 || page.image.height() == 0 ||
-            plane.bounds.size[0] == 0 || plane.bounds.size[1] == 0)
+        if (page.image.width() == 0 || page.image.height() == 0 || !has_area(plane.bounds))
           continue;
         place_plane(page.frame.transform);
         plane.texture.emplace(std::move(page));
       }
-      const auto &rect = plane.bounds;
-      for (std::size_t axis = 0; axis < 2; ++axis)
-        if (!std::isfinite(rect.center[axis]) ||
-            !std::isfinite(rect.size[axis]) || rect.size[axis] < 0)
-          throw std::invalid_argument(
-              "Plane bounds must be finite and nonnegative");
-      if (rect.size[0] == 0 || rect.size[1] == 0)
+      if (!replace_normal_axis(surface.world_from_local))
         continue;
       surface.geometry = std::move(plane);
     }
@@ -236,9 +295,6 @@ RenderScene evaluate_scene(PreparedScene &prepared) {
     scene.lights.push_back(
         {placement.translation_part(), rgb(source.light.intensity.evaluate())});
   }
-  if (scene.lights.empty() && prepared.use_default_light)
-    scene.lights.push_back(
-        {math::Vec3{{-3, -6, 5}}, math::Vec3{{150, 150, 150}}});
   return scene;
 }
 } // namespace cpu
