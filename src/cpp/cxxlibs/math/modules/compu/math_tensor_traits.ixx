@@ -20,6 +20,9 @@ consteval bool readable_indices(std::index_sequence<I...>) {
 } // namespace math::detail
 
 export namespace math {
+// Tensor call overloads can accept graph handles without importing nodes.
+template <typename T> class Expr;
+
 // value_type names what snapshots store, since indexing may return a proxy.
 // Shape (math types) or extents_type (std::mdspan) carries the static extents.
 template <typename T>
@@ -68,4 +71,25 @@ template <typename T> auto operand_element_type() {
 }
 template <typename T>
 using element_t = typename decltype(operand_element_type<T>())::type;
+
+// Call syntax is reserved for linear maps; batched products use matmul.
+template <typename T>
+concept VectorOrMatrix =
+    TensorLike<T> && (std::remove_cvref_t<T>::rank() == 1 ||
+                      std::remove_cvref_t<T>::rank() == 2);
+
+// a(b) applies the linear map a to b, for values and Expr/Param alike. The dependent
+// matmul call selects the matching value or Expr overload.
+template <typename Value> struct linear_map_call {
+  template <typename Self, VectorOrMatrix B>
+    requires(TensorLike<Value> && Value::rank() == 2)
+  auto operator()(this const Self &self, const B &value) {
+    return matmul(self, value);
+  }
+  template <typename Self, VectorOrMatrix B>
+    requires(TensorLike<Value> && Value::rank() == 2)
+  auto operator()(this const Self &self, const Expr<B> &value) {
+    return matmul(self, value);
+  }
+};
 } // namespace math::detail

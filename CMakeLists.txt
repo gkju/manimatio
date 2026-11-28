@@ -22,6 +22,8 @@ string(TOUPPER "${ENABLE_CUDA_EXT}" cuda_ext_mode)
 if(NOT cuda_ext_mode MATCHES "^(AUTO|ON|OFF)$")
   message(FATAL_ERROR "ENABLE_CUDA_EXT must be AUTO, ON, or OFF")
 endif()
+# Needs nanobind, which neither vcpkg.json nor the flake provides yet.
+option(ENABLE_PYBINDINGS "Build the nanobind Python module" OFF)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -89,6 +91,10 @@ include(${CMAKE_SOURCE_DIR}/cmake/CxxLib.cmake)
 foreach(lib IN ITEMS math gfx smodel render)
   add_subdirectory(src/cpp/cxxlibs/${lib} cxxlib_${lib})
 endforeach()
+
+if(ENABLE_PYBINDINGS)
+  add_subdirectory(src/cpp/bindings/python)
+endif()
 
 # -----------------------
 # Optional CUDA nvcc library (separate sub-build)

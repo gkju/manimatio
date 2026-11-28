@@ -270,6 +270,11 @@ public:
   // JSON inputs throw the bridge's std::exception; text that is not UTF-8 throws
   // std::invalid_argument.
   [[nodiscard]] TypstLayout layout() const;
+
+  // Every page, from one compile. Driving an animation from an array in sys.inputs, one
+  // page per frame, is much cheaper than a layout per frame. Each page fits its own content
+  // unless the source sets a page size; errors are as for layout().
+  [[nodiscard]] std::vector<TypstLayout> layout_pages() const;
 };
 
 [[nodiscard]] inline TypstSource typst(std::string code) {

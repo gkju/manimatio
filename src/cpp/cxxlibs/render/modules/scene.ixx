@@ -46,7 +46,7 @@ class PreparedScene;
 PreparedScene prepare(const smodel::Scene &scene);
 
 void render_frame(PreparedScene &scene, const smodel::Camera3D &camera, RenderTarget &target,
-                  const PixelPattern &pattern);
+                  const PixelPattern &pattern, const smodel::MarchSettings &march = {});
 
 // A scene lowered for the CPU renderer. It keeps the scene's expressions, so each
 // render_frame sees the current Param values. Only prepare builds one.
@@ -64,7 +64,8 @@ private:
 
   friend PreparedScene prepare(const smodel::Scene &scene);
   friend void render_frame(PreparedScene &scene, const smodel::Camera3D &camera,
-                           RenderTarget &target, const PixelPattern &pattern);
+                           RenderTarget &target, const PixelPattern &pattern,
+                           const smodel::MarchSettings &march);
 };
 
 // EXR stores scene-linear RGBA. PNG shows the frame over a dark background in sRGB.

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::sync::LazyLock;
 use typst::diag::{FileError, FileResult, SourceDiagnostic, SourceResult};
 use typst::foundations::{Bytes, Datetime, Dict, Value};
-use typst::layout::PagedDocument;
+use typst::layout::{Frame, PagedDocument};
 use typst::syntax::{FileId, Source, VirtualPath};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
@@ -39,6 +39,8 @@ pub mod ffi {
         fn set_text(self: &mut TypstInputs, name: &str, value: &str);
         fn set_json(self: &mut TypstInputs, name: &str, json: &str) -> Result<()>;
         fn layout_typst(code: &str, inputs: Box<TypstInputs>) -> Result<TypstPage>;
+        // One compile for every page, e.g. one page per animation frame.
+        fn layout_typst_pages(code: &str, inputs: Box<TypstInputs>) -> Result<Vec<TypstPage>>;
 
         // Encoded sRGB with premultiplied alpha. SVG coordinates use 96 px/in.
         fn rasterize_svg(svg: &str, dpi: f32) -> Result<Raster>;
@@ -241,16 +243,25 @@ impl TypstInputs {
     }
 }
 
-pub fn layout_typst(code: &str, inputs: Box<TypstInputs>) -> Result<ffi::TypstPage, String> {
-    let world = MemoryWorld::new(code, inputs.0);
-    let doc = world.compile().map_err(|errs| describe(&errs))?;
-    // Typst always lays out at least one page; an empty document gets a blank one.
-    let frame = &doc.pages[0].frame;
-    Ok(ffi::TypstPage {
+fn compile_document(code: &str, inputs: Box<TypstInputs>) -> Result<PagedDocument, String> {
+    MemoryWorld::new(code, inputs.0).compile().map_err(|errs| describe(&errs))
+}
+
+fn page(frame: &Frame) -> ffi::TypstPage {
+    ffi::TypstPage {
         svg: typst_svg::svg_frame(frame),
         width_pt: frame.width().to_pt(),
         height_pt: frame.height().to_pt(),
-    })
+    }
+}
+
+pub fn layout_typst(code: &str, inputs: Box<TypstInputs>) -> Result<ffi::TypstPage, String> {
+    // Typst always lays out at least one page; an empty document gets a blank one.
+    Ok(page(&compile_document(code, inputs)?.pages[0].frame))
+}
+
+pub fn layout_typst_pages(code: &str, inputs: Box<TypstInputs>) -> Result<Vec<ffi::TypstPage>, String> {
+    Ok(compile_document(code, inputs)?.pages.iter().map(|p| page(&p.frame)).collect())
 }
 
 // No line numbers: the C++ side prepends a page rule, which would shift them off the caller's source.

@@ -22,10 +22,23 @@ import :render_desc;
 import :spatial;
 
 export namespace smodel {
+// Sphere tracing through SDF surfaces. The defaults suit the snippets' scenes.
+struct MarchSettings {
+  // A field sample with |f| at most this, in the object's local units, is a hit. It is also
+  // the finite-difference step for normals, and shadow rays start 4x this off the surface.
+  double hit_tolerance = 1e-4;
+  // A ray that takes more steps than this through one field misses it.
+  std::size_t max_steps = 192;
+  // Each step advances this fraction of |f|, in (0, 1]. Lower it for fields whose value can
+  // overstate the distance, such as blends or non-uniformly scaled SDFs.
+  double step_fraction = 1;
+};
+
 struct RenderOptions {
   std::size_t width = 1920, height = 1080;
   std::size_t samples_per_axis = 4; // A 4×4 grid traces 16 camera rays per pixel.
   double fps = 24;
+  MarchSettings march;
 };
 
 inline Camera3D default_camera() {

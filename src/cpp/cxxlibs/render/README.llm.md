@@ -70,6 +70,9 @@ that is not a directory, before tracing into it. `render_frames` writes
 `frame-000000.exr` onwards at `options.fps` over the animator's export interval
 and returns the number written; the still uses the current playhead.
 `RenderOptions` defaults to 1920×1080, four samples per axis and 24 fps.
+`options.march` holds the marcher's settings (below); the entry points reject an
+out-of-range one before preparing. Lower-level callers pass the same
+`smodel::MarchSettings` as `render_frame`'s last argument.
 
 ## Sampling
 
@@ -134,11 +137,14 @@ the surface. Only the field's author knows how far it can overstate that
 distance: a field whose gradient can reach L > 1 should be written as f / L. The
 marcher sphere-traces from the near end of the ray's interval, stepping by |f|,
 so it cannot cross the surface from outside or from inside. It reports a hit once
-|f| ≤ 1e-4 local units, and a miss after 192 steps or at the far end of the
-interval; an infinite far clip needs no special case. A nonfinite sample is an
-error. Shading takes the normal from a six-sample central difference, so a field
-that is zero with no gradient at its hit, such as f ≡ 0, is an error when that hit
-is shaded; this reverses 8293145, where such a zero was a miss. A field's
+|f| ≤ `hit_tolerance` (1e-4 local units by default), and a miss after `max_steps`
+(192) or at the far end of the interval. `step_fraction` (default 1) shortens
+every step, for fields that may overstate the distance. The hit tolerance is also
+the normal's finite-difference step and sets the shadow-ray offset. An infinite
+far clip needs no special case. A nonfinite sample is an error. Shading takes the
+normal from a six-sample central difference, so a field that is zero with no
+gradient at its hit, such as f ≡ 0, is an error when that hit is shaded; this
+reverses 8293145, where such a zero was a miss. A field's
 `material_slot` expression picks its material at the hit; other geometry uses
 slot zero, and a slot out of range throws.
 
@@ -178,7 +184,7 @@ world origin.
 
 - One CPU thread, and frames that share a field render sequentially. Every field
   sample re-evaluates the field's expression graph.
-- Marching costs up to 192 field evaluations per ray, plus six per shaded hit,
+- Marching costs up to `max_steps` (192) field evaluations per ray, plus six per shaded hit,
   and spheres are fields too.
 - Point lights, hard shadows and opaque materials only: no indirect light, area
   lights or translucency beyond texture coverage, and a box pixel filter.

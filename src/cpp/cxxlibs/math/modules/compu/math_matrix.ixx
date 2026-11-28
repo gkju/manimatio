@@ -6,11 +6,13 @@ module;
 #include <mdspan>
 
 export module math:matrix;
+import :tensor_traits;
 
 export namespace math {
 
 // Compact, row-major matrix for fixed-size renderer calculations.
-template <typename T, std::size_t Rows, std::size_t Columns> class Matrix {
+template <typename T, std::size_t Rows, std::size_t Columns>
+class Matrix : public detail::linear_map_call<Matrix<T, Rows, Columns>> {
   static_assert(Rows == 0 ||
                     Columns <= std::numeric_limits<std::size_t>::max() / Rows,
                 "Matrix element count overflows");

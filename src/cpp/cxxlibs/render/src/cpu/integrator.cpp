@@ -56,11 +56,13 @@ void require_valid(const PixelPattern &pattern) {
 } // namespace
 
 void render_frame(PreparedScene &prepared, const smodel::Camera3D &camera,
-                  RenderTarget &target, const PixelPattern &pattern) {
+                  RenderTarget &target, const PixelPattern &pattern,
+                  const smodel::MarchSettings &march) {
   require_valid(pattern);
+  cpu::require_valid(march);
   // Before evaluate_scene, which rasterises Typst pages.
   const auto rays = cpu::camera_rays(camera, target.width(), target.height());
-  const auto scene = cpu::evaluate_scene(*prepared.lowered);
+  const auto scene = cpu::evaluate_scene(*prepared.lowered, march);
   std::vector<cpu::Intersection> hits;
   for (std::size_t row = 0; row < target.height(); ++row)
     for (std::size_t col = 0; col < target.width(); ++col) {

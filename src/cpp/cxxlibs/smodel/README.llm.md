@@ -40,7 +40,9 @@ int main() {
 `render::render_still` and `render::render_frames` (see
 `../render/README.llm.md`). smodel declares them, but `cxxlib_render` compiles
 their definitions, so a target that calls them links `cxxlib_render`.
-`RenderOptions{width, height, samples_per_axis, fps}` configures both. `just
+`RenderOptions{width, height, samples_per_axis, fps, march}` configures both;
+`march` is a `MarchSettings{hit_tolerance, max_steps, step_fraction}` for SDF
+surfaces. `just
 snippet render authoring` runs a complete example with a moving disk and a Typst
 caption driven by the same clock.
 

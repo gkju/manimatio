@@ -350,6 +350,8 @@ TEST_CASE("Renderer math types have compact value storage", "[math][small]") {
   constexpr math::Vec2 point{{2.0, 3.0}};
   STATIC_REQUIRE(point[0] == 2.0);
   STATIC_REQUIRE(point[1] == 3.0);
+  STATIC_REQUIRE(point.x() == 2.0);
+  STATIC_REQUIRE(point.y() == 3.0);
   STATIC_REQUIRE(point.size() == 2);
 
   math::Matrix4x4 matrix;

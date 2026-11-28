@@ -17,9 +17,6 @@ import smodel;
 
 namespace render::cpu {
 namespace {
-// A field sample with |f| at most this, in the object's local units, is a hit.
-constexpr double hit_tolerance = 1e-4;
-constexpr std::size_t step_budget = 192;
 // Drawings authored on one plane meet a ray at depths that differ only by transform
 // roundoff, about 1e-14 relative at scene scale. A hit within this relative depth of a
 // layer's nearest hit joins that layer, where scene order decides.
@@ -39,14 +36,16 @@ double distance(const Field &field, const math::Vec3 &point) {
   return value;
 }
 
-// |f| never overstates the distance, so a step of |f| cannot cross the surface, from outside or inside.
+// A step of at most |f| cannot cross the surface, from outside or inside, as long as |f| never
+// overstates the distance. step_fraction covers fields that break that.
 std::optional<double> sphere_trace(const Field &field, const Ray &unit, Interval span) {
+  const auto &march = field.march;
   double t = span.min;
-  for (std::size_t i = 0; i < step_budget && t < span.max; ++i) {
+  for (std::size_t i = 0; i < march.max_steps && t < span.max; ++i) {
     const double step = std::abs(distance(field, unit.at(t)));
-    if (step <= hit_tolerance)
+    if (step <= march.hit_tolerance)
       return t;
-    t += step;
+    t += step * march.step_fraction;
   }
   return std::nullopt;
 }
@@ -127,6 +126,13 @@ double layer_limit(double t) {
 }
 } // namespace
 
+void require_valid(const smodel::MarchSettings &march) {
+  if (!(march.hit_tolerance > 0 && std::isfinite(march.hit_tolerance)) || march.max_steps == 0 ||
+      !(march.step_fraction > 0 && march.step_fraction <= 1))
+    throw std::invalid_argument(
+        "March settings need a finite positive hit tolerance, at least one step and a step fraction in (0, 1]");
+}
+
 std::optional<LocalHit> intersect(const Plane &plane, const Ray &local, Interval interval) {
   // A ray parallel to the plane gets an infinite or NaN t, which the interval rejects.
   const double t = -local.origin[2] / local.direction[2];
@@ -159,7 +165,7 @@ std::optional<LocalHit> intersect(const Field &field, const Ray &local, Interval
   const double t = *travel / speed;
   if (!(t >= interval.min && t < interval.max))
     return std::nullopt;
-  return LocalHit{t, unit.at(*travel), {1, 1, 1, 1}, hit_tolerance};
+  return LocalHit{t, unit.at(*travel), {1, 1, 1, 1}, field.march.hit_tolerance};
 }
 
 math::Vec3 local_normal(const Plane &, const math::Vec3 &) { return math::Vec3{{0, 0, 1}}; }
@@ -170,8 +176,8 @@ math::Vec3 local_normal(const Field &field, const math::Vec3 &point) {
   math::Vec3 gradient;
   for (std::size_t axis = 0; axis < 3; ++axis) {
     auto above = point, below = point;
-    above[axis] += hit_tolerance;
-    below[axis] -= hit_tolerance;
+    above[axis] += field.march.hit_tolerance;
+    below[axis] -= field.march.hit_tolerance;
     // Divide by the step that survived rounding.
     gradient[axis] = (distance(field, above) - distance(field, below)) / (above[axis] - below[axis]);
   }

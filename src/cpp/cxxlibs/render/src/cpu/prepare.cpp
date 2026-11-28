@@ -187,14 +187,15 @@ static std::optional<Surface> place(Geometry geometry, const smodel::Transform &
   return surface;
 }
 
-static std::optional<Surface> evaluate_surface(LoweredSurface &source) {
+static std::optional<Surface> evaluate_surface(LoweredSurface &source,
+                                               const smodel::MarchSettings &march) {
   if (!source.present.evaluate())
     return std::nullopt;
   const auto placement = source.world_from_local.evaluate();
   require_affine(placement);
   std::optional<Surface> surface;
   if (auto *field = std::get_if<smodel::SdfRenderDesc>(&source.geometry)) {
-    surface = place(Field{field}, placement);
+    surface = place(Field{field, march}, placement);
   } else {
     auto drawing = std::get<math::Expr<Drawing>>(source.geometry).evaluate();
     if (!has_area(drawing.frame.rect))
@@ -208,11 +209,11 @@ static std::optional<Surface> evaluate_surface(LoweredSurface &source) {
   return surface;
 }
 
-RenderScene evaluate_scene(LoweredScene &lowered) {
+RenderScene evaluate_scene(LoweredScene &lowered, const smodel::MarchSettings &march) {
   RenderScene scene;
   scene.surfaces.reserve(lowered.surfaces.size());
   for (auto &source : lowered.surfaces)
-    if (auto surface = evaluate_surface(source))
+    if (auto surface = evaluate_surface(source, march))
       scene.surfaces.push_back(std::move(*surface));
   scene.lights.reserve(lowered.lights.size());
   for (const auto &source : lowered.lights) {

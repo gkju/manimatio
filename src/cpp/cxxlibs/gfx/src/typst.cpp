@@ -12,6 +12,7 @@ module;
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 module gfx;
 
@@ -37,6 +38,15 @@ rust::Box<manimatio::rust::TypstInputs> native_inputs(const std::map<std::string
         input);
   return inputs;
 }
+
+// Later set rules win, so a page size set in the source replaces this fit.
+std::string fitted_pages(const std::string &code) {
+  return "#set page(width: auto, height: auto, margin: 0pt)\n" + code;
+}
+
+TypstLayout to_layout(const manimatio::rust::TypstPage &page) {
+  return {std::string(page.svg), {page.width_pt, page.height_pt}};
+}
 } // namespace
 
 void TypstSource::format_code(std::format_args args) {
@@ -50,10 +60,16 @@ void TypstSource::format_code(std::format_args args) {
 }
 
 TypstLayout TypstSource::layout() const {
-  // Later set rules win, so a page size set in the source replaces this fit.
-  const auto page = manimatio::rust::layout_typst("#set page(width: auto, height: auto, margin: 0pt)\n" + code_,
-                                                  native_inputs(inputs_));
-  return {std::string(page.svg), {page.width_pt, page.height_pt}};
+  return to_layout(manimatio::rust::layout_typst(fitted_pages(code_), native_inputs(inputs_)));
+}
+
+std::vector<TypstLayout> TypstSource::layout_pages() const {
+  const auto pages = manimatio::rust::layout_typst_pages(fitted_pages(code_), native_inputs(inputs_));
+  std::vector<TypstLayout> layouts;
+  layouts.reserve(pages.size());
+  for (const auto &page : pages)
+    layouts.push_back(to_layout(page));
+  return layouts;
 }
 
 TypstRaster TypstLayout::rgba(float dpi) const {

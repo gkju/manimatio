@@ -30,6 +30,37 @@ public:
     return values[index];
   }
 
+  constexpr T &x()
+    requires(N >= 1)
+  {
+    return values[0];
+  }
+  constexpr const T &x() const
+    requires(N >= 1)
+  {
+    return values[0];
+  }
+  constexpr T &y()
+    requires(N >= 2)
+  {
+    return values[1];
+  }
+  constexpr const T &y() const
+    requires(N >= 2)
+  {
+    return values[1];
+  }
+  constexpr T &z()
+    requires(N >= 3)
+  {
+    return values[2];
+  }
+  constexpr const T &z() const
+    requires(N >= 3)
+  {
+    return values[2];
+  }
+
   constexpr auto view() & { return std::mdspan<T, Shape>{values.data()}; }
   constexpr auto view() const & {
     return std::mdspan<const T, Shape>{values.data()};

@@ -9,6 +9,7 @@ module;
 #include <vector>
 
 module render;
+import :cpu;
 import gfx;
 import math;
 import smodel;
@@ -92,9 +93,9 @@ void prepare_frame_path(const fs::path &file) {
 }
 
 void trace_to(const fs::path &file, PreparedScene &prepared, const smodel::Scene &scene,
-              RenderTarget &target, const PixelPattern &pattern) {
+              RenderTarget &target, const PixelPattern &pattern, const smodel::MarchSettings &march) {
   prepare_frame_path(file);
-  render_frame(prepared, scene.camera.evaluate(), target, pattern);
+  render_frame(prepared, scene.camera.evaluate(), target, pattern, march);
   write_frame(file, target);
 }
 } // namespace
@@ -126,17 +127,20 @@ void render_still(const smodel::Scene &scene, const fs::path &file,
   prepare_frame_path(file);
   auto target = make_render_target(options);
   const auto pattern = stratified_pattern(options.samples_per_axis);
+  cpu::require_valid(options.march);
   auto prepared = prepare(scene);
-  trace_to(file, prepared, scene, target, pattern);
+  trace_to(file, prepared, scene, target, pattern, options.march);
 }
 
 std::size_t render_frames(const smodel::Scene &scene, smodel::Animator &animator,
                           const fs::path &directory, const smodel::RenderOptions &options) {
   auto target = make_render_target(options);
   const auto pattern = stratified_pattern(options.samples_per_axis);
+  cpu::require_valid(options.march);
   auto prepared = prepare(scene);
   return animator.for_each_frame(options.fps, [&](std::size_t index) {
-    trace_to(directory / std::format("frame-{:06}.exr", index), prepared, scene, target, pattern);
+    trace_to(directory / std::format("frame-{:06}.exr", index), prepared, scene, target, pattern,
+             options.march);
   });
 }
 } // namespace render

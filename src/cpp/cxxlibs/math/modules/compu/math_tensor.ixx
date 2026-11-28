@@ -287,7 +287,8 @@ inline constexpr std::size_t DynExtent = std::dynamic_extent;
 template <typename T, std::size_t... Extents> class MutableTensor;
 
 // Immutable host tensor with logical extents and element strides.
-template <typename T, std::size_t... Extents> class Tensor {
+template <typename T, std::size_t... Extents>
+class Tensor : public detail::linear_map_call<Tensor<T, Extents...>> {
   // Zero strides represent broadcast axes; the buffer need not match size().
   tensor_layout::mapping<std::extents<std::size_t, Extents...>> mapping;
   // Copies, broadcasts and permutations share this immutable allocation.
@@ -412,7 +413,9 @@ public:
 };
 
 // Writable tensor; copies and lvalue permutations own separate storage.
-template <typename T, std::size_t... Extents> class MutableTensor {
+template <typename T, std::size_t... Extents>
+class MutableTensor
+    : public detail::linear_map_call<MutableTensor<T, Extents...>> {
   // Writable mappings stay unique, including after an axis permutation.
   std::layout_stride::mapping<std::extents<std::size_t, Extents...>> mapping;
   // Exclusive ownership: copying Array copies its elements.

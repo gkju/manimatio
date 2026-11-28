@@ -9,10 +9,11 @@ module;
 export module math:expression;
 import :ast;
 import :nodes;
+import :tensor_traits;
 
 export namespace math {
 
-template <typename T> class Expr {
+template <typename T> class Expr : public detail::linear_map_call<T> {
 protected:
   std::shared_ptr<ComputationNode<T>> node;
 

@@ -103,6 +103,20 @@ margin unless the source sets its own page size: later set rules win. It stays
 vector content until a caller asks for `layout.rgba(dpi)`, a `gfx::TypstRaster`:
 an `Image` with normalized, encoded premultiplied sRGB channels.
 
+`layout_pages()` returns every page from one compile, each fitted the same way.
+For a sequence of frames with changing inputs, pass the per-frame values as one
+`TypstJson` array and emit a page per entry; that costs a single compile instead
+of one per frame:
+
+```cpp
+auto pages = gfx::typst(R"(#for (i, w) in sys.inputs.widths.enumerate() {
+  if i > 0 { pagebreak() }
+  rect(width: w * 1in, height: 0.5in)
+})").with_inputs(gfx::typst_input("widths", gfx::TypstJson{"[1, 2, 3]"}))
+     .evaluate().layout_pages();
+auto first = pages[0].rgba(192);
+```
+
 Measurements use Typst points (1/72 inch); `width_in()`, `height_in()` and
 `aspect()` derive from them. The DPI helpers answer sizing questions without
 rasterizing: `pixels_at(dpi)` rounds each side up to whole pixels, and
@@ -114,7 +128,7 @@ Documents can import Typst packages, which are downloaded into the user's packag
 cache on first use (over native-tls, hence OpenSSL). Fonts come from the system
 plus Typst's embedded set, and `datetime.today()` is the local date.
 
-`layout()` and `rgba()` throw on failure. Typst diagnostics (each message
+`layout()`, `layout_pages()` and `rgba()` throw on failure. Typst diagnostics (each message
 followed by its hints, without line numbers, since the fit rule is prepended),
 invalid `TypstJson` inputs, and rasterizing an empty page or one past 67,108,864
 pixels throw the bridge's `rust::Error`, a `std::exception`. Source, input or

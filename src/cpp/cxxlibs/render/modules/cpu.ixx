@@ -72,6 +72,7 @@ struct Plane {
 struct Field {
   // LoweredScene owns the SDF and the coordinate Params that sampling writes.
   smodel::SdfRenderDesc *sdf;
+  smodel::MarchSettings march;
 };
 using Geometry = std::variant<Plane, Field>;
 
@@ -139,7 +140,9 @@ inline double length(const math::Vec3 &v) {
 void require_affine(const smodel::Transform &transform);
 // Rejects an invalid camera once per frame, so rays need no per-sample checks.
 CameraRays camera_rays(const smodel::Camera3D &camera, std::size_t width, std::size_t height);
-RenderScene evaluate_scene(LoweredScene &lowered);
+// Throws std::invalid_argument unless every setting is in its documented range.
+void require_valid(const smodel::MarchSettings &march);
+RenderScene evaluate_scene(LoweredScene &lowered, const smodel::MarchSettings &march);
 math::Expr<Drawing> prepare_typst(const smodel::TypstDesc &document);
 // Sorts hits front to back. Within a layer of nearly equal depths, the first surface added is in front.
 void collect_intersections(const RenderScene &scene, const Ray &ray, Interval clip,

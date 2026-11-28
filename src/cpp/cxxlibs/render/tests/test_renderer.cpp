@@ -251,6 +251,33 @@ TEST_CASE("A ray inside an SDF finds its exit", "[render][sdf]") {
   REQUIRE(center_pixel(scene, camera)[3] == 1);
 }
 
+TEST_CASE("March settings bound the steps a ray takes through a field", "[render][sdf]") {
+  // The ray starts at the near clip, 2.99 above the unit sphere: one full step lands on it,
+  // while half steps need about 15 more to come within the hit tolerance.
+  auto sphere = surface(smodel::SphereDesc{}, smodel::Emission{SceneColor{1, 1, 1}});
+  auto scene = render::prepare(smodel::Scene{{sphere}});
+  const auto coverage = [&](const smodel::MarchSettings &march) {
+    render::RenderTarget target{1, 1};
+    render::render_frame(scene, camera_above(), target, render::stratified_pattern(1), march);
+    return std::as_const(target)[0, 0][3];
+  };
+  REQUIRE(coverage({}) == 1);
+  REQUIRE(coverage({.max_steps = 2}) == 1);
+  REQUIRE(coverage({.max_steps = 1}) == 0);
+  REQUIRE(coverage({.max_steps = 8, .step_fraction = 0.5}) == 0);
+  REQUIRE(coverage({.max_steps = 32, .step_fraction = 0.5}) == 1);
+  // Half steps sample |f| = 2.99, 1.495, 0.7475: a tolerance of 1 accepts the third.
+  REQUIRE(coverage({.hit_tolerance = 1, .max_steps = 3, .step_fraction = 0.5}) == 1);
+  REQUIRE(coverage({.max_steps = 3, .step_fraction = 0.5}) == 0);
+
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  for (const smodel::MarchSettings invalid :
+       {smodel::MarchSettings{.hit_tolerance = 0}, smodel::MarchSettings{.hit_tolerance = inf},
+        smodel::MarchSettings{.max_steps = 0}, smodel::MarchSettings{.step_fraction = 0},
+        smodel::MarchSettings{.step_fraction = 1.5}})
+    REQUIRE_THROWS_AS(coverage(invalid), std::invalid_argument);
+}
+
 TEST_CASE("A field hit in front of a plane wins in either scene order",
           "[render][sdf]") {
   auto crossing = smodel::make_sdf(

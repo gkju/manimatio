@@ -272,6 +272,11 @@ TEST_CASE("Invalid output paths fail before tracing the affected frame",
                     std::invalid_argument);
   REQUIRE_THROWS_AS(render::render_still(scene, output.path / "poster.jpg", settings),
                     std::invalid_argument);
+  const smodel::RenderOptions no_steps{.width = 1, .height = 1, .march = {.max_steps = 0}};
+  REQUIRE_THROWS_AS(render::render_still(scene, output.path / "poster.exr", no_steps),
+                    std::invalid_argument);
+  REQUIRE_THROWS_AS(render::render_frames(scene, animator, output.path, no_steps),
+                    std::invalid_argument);
   REQUIRE(camera_evaluations == 0);
   REQUIRE(std::filesystem::create_directory(output.path / "frame-000001.exr"));
   REQUIRE_THROWS_AS(scene.render_frames(animator, output.path, settings),

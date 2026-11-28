@@ -268,3 +268,34 @@ TEST_CASE("Named Typst inputs preserve the document and reach layout with "
                        .evaluate();
   REQUIRE_THROWS_WITH(bad.layout(), Catch::Matchers::StartsWith("Input data:"));
 }
+
+TEST_CASE("One compile lays out a page per frame of an input array", "[gfx][typst][expression]") {
+  // Each frame is one entry of the array, so a sequence costs a single compile.
+  const std::string code = R"typ(
+#for (i, width) in sys.inputs.widths.enumerate() {
+  if i > 0 { pagebreak() }
+  rect(width: width * 1in, height: 0.5in, fill: black)
+}
+)typ";
+  math::Param<std::string> widths{"[1, 2, 0.5]"};
+  const auto source = gfx::typst(code).with_inputs(
+      gfx::typst_input("widths", math::apply([](const std::string &json) { return gfx::TypstJson{json}; },
+                                             widths)));
+  const auto pages = source.evaluate().layout_pages();
+  REQUIRE(pages.size() == 3);
+  REQUIRE(pages[0].metrics().width_in() == Catch::Approx(1));
+  REQUIRE(pages[1].metrics().width_in() == Catch::Approx(2));
+  REQUIRE(pages[2].metrics().width_in() == Catch::Approx(0.5));
+  for (const auto &page : pages) {
+    REQUIRE(page.metrics().height_in() == Catch::Approx(0.5));
+    // 72 DPI gives 72 pixels per inch, give or take the raster's rounding up.
+    const auto raster = page.rgba(72);
+    REQUIRE(double(raster.width()) == Catch::Approx(72 * page.metrics().width_in()).margin(1));
+  }
+
+  widths = "[3]";
+  REQUIRE(source.evaluate().layout_pages().size() == 1);
+  // An empty document still has its one blank page, as for layout().
+  REQUIRE(gfx::typst("").layout_pages().size() == 1);
+  REQUIRE_THROWS_WITH(gfx::typst("#let =").layout_pages(), Catch::Matchers::StartsWith("expected pattern"));
+}

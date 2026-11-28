@@ -13,7 +13,8 @@ consumes the graph headers is documented in `src/cpp/cuda_ext/README.llm.md`.
   directly, including through its mutable `mdspan` view.
 - `Vec<T, N>` and `Matrix<T, Rows, Columns>` store their elements inline.
   Their only storage is a fixed `std::array`. `Vec2`, `Vec3`, and `Matrix4x4`
-  are the double-precision aliases. These types are not tensor handles.
+  are the double-precision aliases. These types are not tensor handles. A `Vec`
+  of up to three elements also names them `x()`, `y()` and `z()`.
 
 ## Shapes and initialization
 
@@ -210,6 +211,20 @@ math::Tensor<float, 3, 4, 5> right;
 auto contracted = math::contract<math::axes<1, 2>, math::axes<0, 1>>(left, right);
 // Tensor<float, 2, 5>
 ```
+
+Rank-two `Tensor`, `MutableTensor`, and `Matrix` values also act as linear maps
+through call syntax. Their `Expr` and `Param` forms support the same calls:
+
+```cpp
+auto image = matrix(vector); // matmul(matrix, vector)
+auto composed = a(b);        // matmul(a, b): apply b first, then a
+auto nested = a(b(vector));  // successive linear maps
+```
+
+Calls accept rank-one or rank-two readers and their `Expr`/`Param` forms, and
+forward to `matmul`, so promotion, shape checks and snapshots are matmul's.
+Scalars, vectors, and tensors above rank two are not callable. Use `matmul`
+directly for batched products or when the left operand is a foreign reader.
 
 `contract` sums over the paired compile-time axis lists. Its output keeps the
 uncontracted axes of the left input followed by those of the right input, in
