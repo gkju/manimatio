@@ -35,11 +35,9 @@ template <TensorLike T> auto read_shape(const T &value) {
         Shape::static_extent(axis) != sizes[axis])
       throw std::invalid_argument(
           "Reader extent disagrees with its static shape");
-  auto shape = [&]<std::size_t... I>(std::index_sequence<I...>) {
+  return [&]<std::size_t... I>(std::index_sequence<I...>) {
     return std::extents<std::size_t, Shape::static_extent(I)...>{sizes};
   }(std::make_index_sequence<Shape::rank()>{});
-  element_count(shape);
-  return shape;
 }
 
 // Vec and Matrix store their elements in the object itself.
@@ -104,7 +102,6 @@ auto generate_tensor_result(const std::extents<std::size_t, E...> &shape,
   static_assert(Kind != ResultKind::Scalar || Shape::rank() == 0);
   static_assert(Kind != ResultKind::Inline || Shape::rank() == 1 ||
                 Shape::rank() == 2);
-  element_count(shape);
   if constexpr (Kind == ResultKind::Scalar) {
     return static_cast<R>(
         std::invoke(element_at, std::array<std::size_t, 0>{}));
@@ -468,7 +465,6 @@ auto contract_values(const A &left, const B &right,
       throw std::invalid_argument("Incompatible contraction dimensions");
   }
   auto reduction_shape = std::dextents<std::size_t, Count>{reduction_sizes};
-  detail::element_count(reduction_shape);
   auto output_sizes = contraction_dimensions(left_shape, right_shape, axes);
   for (std::size_t axis = 0; axis < output_sizes.size(); ++axis)
     if (OutputShape::static_extent(axis) != DynExtent &&
@@ -593,34 +589,42 @@ auto broadcast_to(const Tensor<T, From...> &value, Sizes... sizes) {
   return value.template broadcast_to<E...>(sizes...);
 }
 
+// Keep this list in step with the MATH_EXPR_* list in math_exprops.ixx.
+#define MATH_TENSOR_UNARY(name, scalar)                                        \
+  template <TensorLike T> auto name(const T &value) {                          \
+    return detail::map_unary(scalar{}, value);                                 \
+  }
+#define MATH_TENSOR_BINARY(name, scalar)                                       \
+  template <typename A, typename B>                                            \
+    requires detail::TensorValueOperands<A, B>                                 \
+  auto name(const A &a, const B &b) {                                          \
+    return detail::map_binary(scalar{}, a, b);                                 \
+  }
 // Arithmetic operators are elementwise; matmul and contract perform reductions.
-template <typename A, typename B>
-  requires detail::TensorValueOperands<A, B>
-auto operator+(const A &a, const B &b) {
-  return detail::map_binary(std::plus<>{}, a, b);
-}
-
-template <typename A, typename B>
-  requires detail::TensorValueOperands<A, B>
-auto operator-(const A &a, const B &b) {
-  return detail::map_binary(std::minus<>{}, a, b);
-}
-
-template <typename A, typename B>
-  requires detail::TensorValueOperands<A, B>
-auto operator*(const A &a, const B &b) {
-  return detail::map_binary(std::multiplies<>{}, a, b);
-}
-
-template <typename A, typename B>
-  requires detail::TensorValueOperands<A, B>
-auto operator/(const A &a, const B &b) {
-  return detail::map_binary(std::divides<>{}, a, b);
-}
-
-template <TensorLike T> auto operator-(const T &value) {
-  return detail::map_unary(std::negate<>{}, value);
-}
+MATH_TENSOR_BINARY(operator+, std::plus<>)
+MATH_TENSOR_BINARY(operator-, std::minus<>)
+MATH_TENSOR_BINARY(operator*, std::multiplies<>)
+MATH_TENSOR_BINARY(operator/, std::divides<>)
+MATH_TENSOR_UNARY(operator-, std::negate<>)
+// Scalar math determines each result element's type, e.g. sqrt(int) gives
+// double.
+MATH_TENSOR_UNARY(sin, detail::scalar_sin)
+MATH_TENSOR_UNARY(cos, detail::scalar_cos)
+MATH_TENSOR_UNARY(tan, detail::scalar_tan)
+MATH_TENSOR_UNARY(asin, detail::scalar_asin)
+MATH_TENSOR_UNARY(acos, detail::scalar_acos)
+MATH_TENSOR_UNARY(atan, detail::scalar_atan)
+MATH_TENSOR_UNARY(exp, detail::scalar_exp)
+MATH_TENSOR_UNARY(log, detail::scalar_log)
+MATH_TENSOR_UNARY(sqrt, detail::scalar_sqrt)
+MATH_TENSOR_UNARY(abs, detail::scalar_abs)
+MATH_TENSOR_BINARY(atan2, detail::scalar_atan2)
+MATH_TENSOR_BINARY(hypot, detail::scalar_hypot)
+MATH_TENSOR_BINARY(pow, detail::scalar_pow)
+MATH_TENSOR_BINARY(min, detail::scalar_min)
+MATH_TENSOR_BINARY(max, detail::scalar_max)
+#undef MATH_TENSOR_UNARY
+#undef MATH_TENSOR_BINARY
 
 // Convert elements explicitly, preserving logical shape and inline storage.
 // Narrowing follows static_cast; ordinary arithmetic still uses C++ promotion.
@@ -630,78 +634,6 @@ template <typename R, TensorLike T>
 auto astype(const T &value) {
   return detail::map_unary([](const auto &x) { return static_cast<R>(x); },
                            value);
-}
-
-// Scalar math determines each result element's type, e.g. sqrt(int) gives
-// double.
-template <TensorLike T> auto sin(const T &value) {
-  return detail::map_unary(detail::scalar_sin{}, value);
-}
-
-template <TensorLike T> auto cos(const T &value) {
-  return detail::map_unary(detail::scalar_cos{}, value);
-}
-
-template <TensorLike T> auto tan(const T &value) {
-  return detail::map_unary(detail::scalar_tan{}, value);
-}
-
-template <TensorLike T> auto asin(const T &value) {
-  return detail::map_unary(detail::scalar_asin{}, value);
-}
-
-template <TensorLike T> auto acos(const T &value) {
-  return detail::map_unary(detail::scalar_acos{}, value);
-}
-
-template <TensorLike T> auto atan(const T &value) {
-  return detail::map_unary(detail::scalar_atan{}, value);
-}
-
-template <TensorLike T> auto exp(const T &value) {
-  return detail::map_unary(detail::scalar_exp{}, value);
-}
-
-template <TensorLike T> auto log(const T &value) {
-  return detail::map_unary(detail::scalar_log{}, value);
-}
-
-template <TensorLike T> auto sqrt(const T &value) {
-  return detail::map_unary(detail::scalar_sqrt{}, value);
-}
-
-template <TensorLike T> auto abs(const T &value) {
-  return detail::map_unary(detail::scalar_abs{}, value);
-}
-
-template <typename A, typename B>
-  requires detail::TensorValueOperands<A, B>
-auto atan2(const A &a, const B &b) {
-  return detail::map_binary(detail::scalar_atan2{}, a, b);
-}
-
-template <typename A, typename B>
-  requires detail::TensorValueOperands<A, B>
-auto hypot(const A &a, const B &b) {
-  return detail::map_binary(detail::scalar_hypot{}, a, b);
-}
-
-template <typename A, typename B>
-  requires detail::TensorValueOperands<A, B>
-auto pow(const A &a, const B &b) {
-  return detail::map_binary(detail::scalar_pow{}, a, b);
-}
-
-template <typename A, typename B>
-  requires detail::TensorValueOperands<A, B>
-auto min(const A &a, const B &b) {
-  return detail::map_binary(detail::scalar_min{}, a, b);
-}
-
-template <typename A, typename B>
-  requires detail::TensorValueOperands<A, B>
-auto max(const A &a, const B &b) {
-  return detail::map_binary(detail::scalar_max{}, a, b);
 }
 
 // Match std::min/max's same-type overloads for plain TensorLike values too.

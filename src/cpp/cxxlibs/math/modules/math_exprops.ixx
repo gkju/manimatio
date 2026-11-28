@@ -2,6 +2,7 @@ module;
 
 #include <concepts>
 #include <memory>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -35,7 +36,12 @@ template <typename T> using expr_value_t = typename extract_value_type<T>::type;
 
 template <typename T> auto get_node_from(const T &value) {
   if constexpr (IsExpr<T>) {
-    return value.get_node();
+    // Only Expr checks its node on construction; other handles can hold null,
+    // and graph nodes take their operands as non-null.
+    auto node = value.get_node();
+    if (!node)
+      throw std::invalid_argument("Null expression operand");
+    return node;
   } else {
     return std::make_shared<ConstantNode<expr_value_t<T>>>(value);
   }
@@ -168,6 +174,21 @@ template <typename A, typename B>
 auto select(const Expr<bool> &condition, const A &yes, const B &no)
     -> decltype(make_intrinsic<IntrinsicOpType::Select>(condition, yes, no)) {
   return make_intrinsic<IntrinsicOpType::Select>(condition, yes, no);
+}
+
+// Indices are std::size_t operands and are bounds-checked at evaluation.
+template <typename A, typename... I>
+  requires(IsExpr<A> || ... || IsExpr<I>)
+auto element(const A &a, const I &...indices)
+    -> decltype(make_intrinsic<IntrinsicOpType::ElementAt>(a, indices...)) {
+  return make_intrinsic<IntrinsicOpType::ElementAt>(a, indices...);
+}
+// A copy of a with one element replaced; a itself is never modified.
+template <typename A, typename V, typename... I>
+  requires((IsExpr<A> || IsExpr<V>) || ... || IsExpr<I>)
+auto with_element(const A &a, const V &value, const I &...indices)
+    -> decltype(make_intrinsic<IntrinsicOpType::WithElement>(a, value, indices...)) {
+  return make_intrinsic<IntrinsicOpType::WithElement>(a, value, indices...);
 }
 
 // Match std::min/max's same-type overloads so Expr/Param win lookup.

@@ -31,7 +31,6 @@ using ::math::IntrinsicAttributes;
 using ::math::IntrinsicDesc;
 using ::math::IntrinsicOpType;
 using ::math::NodeDesc;
-using ::math::NodeType;
 using ::math::OpaqueFuncDesc;
 using ::math::OpaqueType;
 using ::math::ParamDesc;

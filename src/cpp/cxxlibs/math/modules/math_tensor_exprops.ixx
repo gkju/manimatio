@@ -38,28 +38,42 @@ constexpr const auto &array_entry(const T (&values)[N],
     return values[flat_index];
   }
 }
+
+// Entries follow row-major order. An Expr/Param entry makes the result an Expr.
+template <typename R, typename... Values>
+auto construct_shaped(typename R::Shape shape, const Values &...values) {
+  using Shape = typename R::Shape;
+  if constexpr (Shape::rank_dynamic() == 0)
+    static_assert(element_count(Shape{}) == sizeof...(Values),
+                  "Tensor initializer count does not match its shape");
+  if constexpr ((IsExpr<Values> || ...))
+    return make_intrinsic(Intrinsic<IntrinsicOpType::TensorConstruct,
+                                    R(intrinsic_value_t<Values>...)>{shape},
+                          values...);
+  else
+    return Intrinsic<IntrinsicOpType::TensorConstruct,
+                     R(expr_value_t<Values>...)>{shape}(values...);
+}
 } // namespace math::detail
 
 export namespace math {
 
-// Entries follow row-major order. An Expr/Param entry makes the result an Expr.
+// Build a statically shaped Tensor, Vec or Matrix from row-major entries.
+template <typename R, typename... Values>
+  requires((detail::is_tensor<R> || detail::is_inline<R>) &&
+           R::Shape::rank_dynamic() == 0 &&
+           (std::convertible_to<const expr_value_t<Values> &,
+                                typename R::value_type> &&
+            ...))
+auto construct(const Values &...values) {
+  return detail::construct_shaped<R>(typename R::Shape{}, values...);
+}
+
+// The shape may have runtime extents; the entry count must match it.
 template <typename T, std::size_t... E, typename... Values>
   requires((std::convertible_to<const expr_value_t<Values> &, T>) && ...)
 auto tensor(std::extents<std::size_t, E...> shape, const Values &...values) {
-  using Shape = decltype(shape);
-  if constexpr (Shape::rank_dynamic() == 0)
-    static_assert(detail::element_count(Shape{}) == sizeof...(Values),
-                  "Tensor initializer count does not match its shape");
-  using Result = Tensor<T, E...>;
-  if constexpr ((IsExpr<Values> || ...)) {
-    auto constructor =
-        Intrinsic<IntrinsicOpType::TensorConstruct,
-                  Result(detail::intrinsic_value_t<Values>...)>{shape};
-    return make_intrinsic(std::move(constructor), values...);
-  } else {
-    return Intrinsic<IntrinsicOpType::TensorConstruct,
-                     Result(expr_value_t<Values>...)>{shape}(values...);
-  }
+  return detail::construct_shaped<Tensor<T, E...>>(shape, values...);
 }
 
 // Array extents determine the shape. Expr/Param entries become graph inputs.

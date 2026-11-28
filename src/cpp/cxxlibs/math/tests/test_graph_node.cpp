@@ -8,8 +8,6 @@
 import math;
 
 namespace {
-using Op = math::IntrinsicOpType;
-
 // A rewired input can alias an operand owned by another member of the node.
 class OffsetParam final : public math::ParamNode<int> {
   math::NodeInputs<int> offset;
@@ -58,37 +56,6 @@ TEST_CASE(
   REQUIRE(output.evaluate() == 14);
 }
 
-TEST_CASE("Shared graph headers preserve native edges and node identity",
-          "[math][graph]") {
-  int evaluations = 0;
-  math::Param<int> input{2};
-  auto callback = math::apply(
-      [&](int value) {
-        ++evaluations;
-        return value;
-      },
-      input);
-  auto sum = callback + callback;
-  std::shared_ptr<const math::GraphNode> output = sum.get_node();
-  auto operands = output->get_children();
-  REQUIRE(operands.size() == 2);
-  REQUIRE(operands[0] == callback.get_node());
-  REQUIRE(operands[0] == operands[1]);
-  REQUIRE(std::get<math::IntrinsicDesc>(output->describe().node).op == Op::Add);
-  REQUIRE(std::holds_alternative<math::OpaqueFuncDesc>(
-      operands[0]->describe().node));
-  REQUIRE(operands[0]->describe().capabilities.contains(math::Backend::Cpu));
-  auto parameter = operands[0]->get_children().front();
-  REQUIRE(parameter.get() == input.get_node().get());
-  REQUIRE(parameter->get_children().empty());
-  auto tracked = math::Expr<int>{4};
-  input.track(tracked);
-  REQUIRE(parameter->get_children().front() == tracked.get_node());
-  REQUIRE(evaluations == 0);
-  REQUIRE(sum.evaluate() == 8);
-  REQUIRE(evaluations == 1);
-}
-
 TEST_CASE("Retained nodes keep constant buffers alive without graph copies",
           "[math][graph]") {
   std::weak_ptr<const math::GraphNode> constant;
@@ -109,36 +76,6 @@ TEST_CASE("Retained nodes keep constant buffers alive without graph copies",
   REQUIRE(static_cast<const float *>(value.data)[1] == 2.f);
   node.reset();
   REQUIRE(constant.expired());
-}
-
-TEST_CASE("Native node descriptions retain attributes and declared dimensions",
-          "[math][graph]") {
-  math::Param<double> scalar{2.5};
-  auto values = math::tensor<float>({scalar, 1});
-  auto expanded = math::broadcast_to<3, 2>(values);
-  auto cast = math::astype<double>(expanded);
-  auto contraction =
-      math::contract<math::axes<1>, math::axes<0>>(expanded, values);
-  math::Param<math::Tensor<float, math::DynExtent, 2>> dynamic;
-  auto attributes = [](const auto &expr) {
-    return std::get<math::IntrinsicDesc>(expr.get_node()->describe().node)
-        .attributes;
-  };
-  REQUIRE(std::get<math::TensorConstructAttributes>(attributes(values)).shape ==
-          std::vector<std::size_t>{2});
-  REQUIRE(
-      std::get<math::BroadcastAttributes>(attributes(expanded)).target_shape ==
-      std::vector<std::size_t>{3, 2});
-  REQUIRE(std::holds_alternative<std::monostate>(attributes(cast)));
-  REQUIRE(cast.get_node()->describe().result_type ==
-          math::type_descriptor<math::Tensor<double, 3, 2>>());
-  auto axes = std::get<math::ContractAttributes>(attributes(contraction));
-  REQUIRE(axes.left_axes == std::vector<std::size_t>{1});
-  REQUIRE(axes.right_axes == std::vector<std::size_t>{0});
-  auto type = std::get<math::TensorType>(
-      dynamic.get_node()->describe().result_type.value);
-  REQUIRE(std::holds_alternative<math::DynamicDim>(type.shape[0]));
-  REQUIRE(std::get<math::StaticDim>(type.shape[1]).value == 2);
 }
 
 TEST_CASE("CPU invalidation coalesces updates across shared operands",

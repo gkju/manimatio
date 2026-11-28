@@ -14,10 +14,43 @@ module;
 #include <utility>
 
 export module math:tensor;
-import :array;
 import :tensor_traits;
 
 namespace math::detail {
+
+// Tensor storage: a flat, exclusively owned allocation. Copies are deep.
+template <typename T> class Array {
+  std::unique_ptr<T[]> buffer;
+  std::size_t count = 0;
+
+public:
+  Array() = default;
+
+  explicit Array(std::size_t count) : count(count) {
+    if (count > std::numeric_limits<std::size_t>::max() / sizeof(T))
+      throw std::length_error("Array allocation is too large");
+    if (count != 0)
+      buffer = std::make_unique<T[]>(count);
+  }
+
+  explicit Array(std::span<const T> values) : Array(values.size()) {
+    std::copy(values.begin(), values.end(), buffer.get());
+  }
+
+  Array(const Array &other) : Array(std::span<const T>{other.data(), other.size()}) {}
+  Array(Array &&other) noexcept
+      : buffer(std::move(other.buffer)), count(std::exchange(other.count, 0)) {}
+
+  Array &operator=(Array other) noexcept {
+    buffer.swap(other.buffer);
+    std::swap(count, other.count);
+    return *this;
+  }
+
+  std::size_t size() const noexcept { return count; }
+  T *data() noexcept { return buffer.get(); }
+  const T *data() const noexcept { return buffer.get(); }
+};
 
 // Reject negative or unrepresentable sizes before constructing std::extents.
 template <std::integral Size> std::size_t checked_extent(Size size) {
@@ -254,19 +287,18 @@ inline constexpr std::size_t DynExtent = std::dynamic_extent;
 template <typename T, std::size_t... Extents> class MutableTensor;
 
 // Immutable host tensor with logical extents and element strides.
-template <typename T, std::size_t... Extents>
-class Tensor : public detail::linear_map_call<Tensor<T, Extents...>> {
+template <typename T, std::size_t... Extents> class Tensor {
   // Zero strides represent broadcast axes; the buffer need not match size().
   tensor_layout::mapping<std::extents<std::size_t, Extents...>> mapping;
   // Copies, broadcasts and permutations share this immutable allocation.
-  std::shared_ptr<const Array<T>> storage;
+  std::shared_ptr<const detail::Array<T>> storage;
 
   using Mapping = decltype(mapping);
 
   template <typename, std::size_t...> friend class Tensor;
   template <typename, std::size_t...> friend class MutableTensor;
 
-  Tensor(Mapping mapping, std::shared_ptr<const Array<T>> storage)
+  Tensor(Mapping mapping, std::shared_ptr<const detail::Array<T>> storage)
       : mapping(mapping), storage(std::move(storage)) {}
 
 public:
@@ -276,8 +308,8 @@ public:
   Tensor() : Tensor(Shape{}) {}
   explicit Tensor(Shape shape)
       : mapping(detail::row_major_mapping(shape)),
-        storage(
-            std::make_shared<const Array<T>>(detail::element_count(shape))) {}
+        storage(std::make_shared<const detail::Array<T>>(
+            mapping.required_span_size())) {}
 
   template <std::integral... Sizes>
     requires(sizeof...(Sizes) > 0 && sizeof...(Sizes) == Shape::rank_dynamic())
@@ -287,7 +319,8 @@ public:
   explicit Tensor(std::array<T, detail::element_count(Shape{})> values)
     requires(Shape::rank_dynamic() == 0)
       : Tensor(detail::row_major_mapping(Shape{}),
-               std::make_shared<const Array<T>>(std::span<const T>{values})) {}
+               std::make_shared<const detail::Array<T>>(
+                   std::span<const T>{values})) {}
 
   static constexpr std::size_t rank() noexcept { return Shape::rank(); }
   std::size_t extent(std::size_t axis) const noexcept {
@@ -379,20 +412,18 @@ public:
 };
 
 // Writable tensor; copies and lvalue permutations own separate storage.
-template <typename T, std::size_t... Extents>
-class MutableTensor
-    : public detail::linear_map_call<MutableTensor<T, Extents...>> {
+template <typename T, std::size_t... Extents> class MutableTensor {
   // Writable mappings stay unique, including after an axis permutation.
   std::layout_stride::mapping<std::extents<std::size_t, Extents...>> mapping;
   // Exclusive ownership: copying Array copies its elements.
-  Array<T> storage;
+  detail::Array<T> storage;
 
   using Mapping = decltype(mapping);
 
   template <typename, std::size_t...> friend class Tensor;
   template <typename, std::size_t...> friend class MutableTensor;
 
-  MutableTensor(Mapping mapping, Array<T> storage)
+  MutableTensor(Mapping mapping, detail::Array<T> storage)
       : mapping(mapping), storage(std::move(storage)) {}
 
 public:
@@ -402,7 +433,7 @@ public:
   MutableTensor() : MutableTensor(Shape{}) {}
   explicit MutableTensor(Shape shape)
       : mapping(detail::row_major_mapping(shape)),
-        storage(detail::element_count(shape)) {}
+        storage(mapping.required_span_size()) {}
 
   template <std::integral... Sizes>
     requires(sizeof...(Sizes) > 0 && sizeof...(Sizes) == Shape::rank_dynamic())
@@ -487,7 +518,7 @@ public:
   // Transfer the buffer to shared immutable ownership without copying elements.
   Tensor<T, Extents...> freeze() && {
     return Tensor<T, Extents...>(
-        mapping, std::make_shared<const Array<T>>(std::move(storage)));
+        mapping, std::make_shared<const detail::Array<T>>(std::move(storage)));
   }
 };
 

@@ -6,9 +6,8 @@ The compiled LU solver is in `../../src/evaluation/cpu/linear_algebra.cpp`, behi
 the plain-value `inverse` API in `../compu/math_linear_algebra.ixx`. It has no
 graph dependencies or external linear algebra library requirement.
 
-Graph nodes and expression builders stay in the parent directory. They retain
-the usual cached `evaluate()` path; an intrinsic's `invoke()` runs on supplied
-operands without traversing the graph.
+Graph nodes and expression builders stay in the parent directory; they fetch
+their operands and cache results through the usual `evaluate()` path.
 
 Backend `.cpp` code in `cuda_ext/host` uses the original nodes through
 `include/math/graph_node.hpp` or `import math`. Descriptors and operand edges

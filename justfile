@@ -21,7 +21,7 @@ test *args:
     cmake --build --preset {{preset}} --target tests
     ctest --preset {{preset}} "$@"
 
-# Build and run one library's tests; extra arguments are Catch2 filters (e.g. `just test-mod math "[array]"`)
+# Build and run one library's tests; extra arguments are Catch2 filters (e.g. `just test-mod math "[tensor]"`)
 [positional-arguments]
 test-mod module *args:
     cmake --build --preset {{preset}} --target test_cxxlib_{{module}}

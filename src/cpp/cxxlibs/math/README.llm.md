@@ -3,9 +3,6 @@
 `import math;` exports storage types, broadcasted elementwise operations,
 matrix products, contractions, and their expression adapters.
 
-- `Array<T>` is a flat, exclusively owned allocation with a runtime element
-  count. It has linear indexing and `std::span` views, but no shape or strides.
-  Copying it copies its elements; moving it transfers the allocation.
 - `Tensor<T, Extents...>` is an immutable, dimension-aware snapshot backed by a
   shared buffer. Copies share the buffer at every size. There is no inline mode;
   use `Vec`/`Matrix` for small values that must not allocate.
@@ -217,39 +214,20 @@ auto dot = math::matmul(vector, vector);  // float
 auto result = math::contract<math::axes<1, 2>, math::axes<0, 1>>(a, b);
 ```
 
-Rank-two `Tensor`, `MutableTensor`, and `Matrix` values also act as linear maps
-through call syntax. Their `Expr` and `Param` forms support the same calls:
-
-```cpp
-auto image = matrix(vector); // matmul(matrix, vector)
-auto composed = a(b);        // matmul(a, b): apply b first, then a
-auto nested = a(b(vector));  // successive linear maps
-```
-
-Calls accept rank-one or rank-two readers and their `Expr`/`Param` forms. They
-forward to `matmul`, preserving element promotion and shape checks. An
-`Expr`/`Param` operand makes the result an `Expr`; plain mutable values and
-borrowed readers are then copied into immutable snapshots.
-Scalars, vectors, and tensors above rank two are not callable. Use `matmul`
-directly for batched products or when the left operand is a foreign reader.
-Indexing remains `value[i, j]`, and `*` remains elementwise.
-
 `contract` sums over the paired compile-time axis lists. Its output keeps the
 uncontracted axes of the left input followed by those of the right input, in
 their original order. Empty axis lists give an outer product. Contracting every
 axis returns a scalar. Empty sums return zero. Repeated, out-of-range, or unequal
 axis lists are invalid.
 
-These kernels accept `TensorLike` inputs: a compile-time `rank()`, integral
-`extent(axis)`, and const multidimensional `operator[]`. They require neither
-contiguous storage nor a buffer/stride interface. `std::mdspan` and custom
-computed readers work directly. A `Shape` or `extents_type` alias preserves
-static extent information; readers without either use dynamic extents.
+These kernels accept `TensorLike` inputs: a `value_type`, a `Shape` or
+`extents_type` alias (`std::extents`, using `DynExtent` for runtime sizes), a
+compile-time `rank()`, integral `extent(axis)`, and const multidimensional
+`operator[]`. They require neither contiguous storage nor a buffer/stride
+interface. `std::mdspan` and custom computed readers work directly.
 The extents' index type and the return type of `rank()` need not be `size_t`.
-Readers whose indexing returns a borrowing proxy must declare the owning
-`value_type` (preferred) or `element_type`, as `std::mdspan` does. Snapshots
-convert proxies to that type before storing them. For readers returning values
-or references directly, the element type can be inferred from indexing.
+Indexing may return a borrowing proxy, as a custom `std::mdspan` accessor can;
+snapshots convert each element to `value_type` before storing it.
 
 Owning math values, tensor expressions, and immutable `Tensor::view()` find
 operators and named functions through argument-dependent lookup: `sin(t * t)`
@@ -331,6 +309,10 @@ auto volume_expr = math::tensor<float>(Entries{{{t, 1}}, {{2, t}}});
 // entries. The entry count must equal the logical element count.
 auto volume = math::tensor<float>(
     std::extents<std::size_t, 2, 1, 2>{}, t, 1, 2, 3);
+
+// Any statically shaped Tensor, Vec or Matrix, from row-major entries.
+auto scale = math::construct<math::Matrix<float, 2, 2>>(t, 0, 0, t);
+// Expr<Matrix<float, 2, 2>>; plain entries would give a Matrix directly.
 ```
 
 Operations on plain values compute immediately. An `Expr`/`Param` operand makes
@@ -435,8 +417,8 @@ GPU support.
 The customization point is `Intrinsic<IntrinsicOpType, R(Args...)>`. Defaults
 invoke scalar operations or tensor CPU kernels and require the exact declared
 result type. An implementation's `supported` constant indicates CPU support for
-its signature. Its const call operator accepts `const Args&...`; optional
-`attributes()` returns one of the `IntrinsicAttributes` variants.
+its signature. Its const call operator accepts `const Args&...`; an optional
+const `attributes()` returns one of the `IntrinsicAttributes` variants.
 
 ```cpp
 struct Angle { float radians; };
@@ -460,17 +442,13 @@ a default-constructible implementation. Operations with required attributes,
 such as contraction axes or a broadcast shape, use
 `make_intrinsic(implementation, args...)` instead.
 Unsupported nodes throw before evaluating their operands. Direct intrinsic calls
-and `invoke()` also report `UnsupportedIntrinsic`. An `attributes()` member must
-be const and return a value convertible to `IntrinsicAttributes`.
-
-`IntrinsicNode::invoke(values...)` and `FuncNode::invoke(values...)` execute on
-supplied operands without traversing dependencies or reading/writing the graph
-cache. Normal `evaluate()` fetches dependencies and caches the same computation.
-This separates the CPU implementation from future execution scheduling.
+also report `UnsupportedIntrinsic`.
 
 `ElementAt(tensor, indices...)` reads one element. `WithElement(tensor, value,
 indices...)` returns a copy with that element replaced. Each index is a
-`std::size_t` operand. `Select(condition, yes, no)` exposes all three graph
+`std::size_t` operand. `math::element(tensor, indices...)` and
+`math::with_element(tensor, value, indices...)` build them; one operand must be
+an `Expr`/`Param`. `Select(condition, yes, no)` exposes all three graph
 edges and evaluates only the branch chosen by the boolean condition.
 `math::select(condition, yes, no)` builds this node; branches of different
 value types leave `select` out of overload resolution. Comparing scalar
@@ -520,7 +498,9 @@ borrowed constant data or using it asynchronously.
 For header-defined nodes with fixed operands, `include/math/node_inputs.hpp`
 provides the same `NodeInputs<T...>` member used by IntrinsicNode and FuncNode.
 It retains operand handles, registers reverse edges and unregisters them on
-destruction. Nodes that rewire operands must manage those edges explicitly:
+destruction. It requires non-null operands without checking them; the Expr
+builders reject a null node from any handle with `std::invalid_argument`.
+Nodes that rewire operands must manage those edges explicitly:
 validate before registration, undo partial registration on failure, and detach
 before destroying or releasing operands. Reverse edges borrow the dependent
 node; leaving one registered after destruction would leave a dangling pointer.

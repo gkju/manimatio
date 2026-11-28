@@ -29,8 +29,8 @@ TEST_CASE("Transform products accept graph handles without evaluate methods",
   const math::Expr<Transform> constant{Transform::translation(1, 2, 3)};
   const TransformHandle handle{constant.get_node()};
   const auto constant_product = handle * Transform::translation(4, 0, 0);
-  REQUIRE(constant_product.get_node()->get_node_type() ==
-          math::NodeType::IntrinsicOp);
+  REQUIRE(std::holds_alternative<math::IntrinsicDesc>(
+      constant_product.get_node()->describe().node));
   REQUIRE(constant_product.evaluate()[0, 3] == 5);
 
   math::Param<Transform> parameter{Transform::uniform_scale(2)};

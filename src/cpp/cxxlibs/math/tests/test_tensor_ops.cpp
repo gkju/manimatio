@@ -15,11 +15,19 @@ using namespace math;
 
 namespace {
 struct ProceduralMatrix {
+  using value_type = float;
+  using Shape = std::dextents<std::size_t, 2>;
   static constexpr std::size_t rank() { return 2; }
   std::size_t extent(std::size_t axis) const { return axis == 0 ? 2 : 3; }
   float operator[](std::size_t row, std::size_t col) const {
     return static_cast<float>(10 * row + col + 1);
   }
+};
+// Readable, but without value_type and a shape alias nothing says what a snapshot stores.
+struct UntypedMatrix {
+  static constexpr std::size_t rank() { return 2; }
+  std::size_t extent(std::size_t) const { return 2; }
+  float operator[](std::size_t, std::size_t) const { return 1; }
 };
 template <typename T>
 concept CanMatmulScalar = requires(const T &t) { math::matmul(t, 1.f); };
@@ -418,10 +426,9 @@ TEST_CASE("Compact vectors and matrices retain compact operation results",
   STATIC_REQUIRE_FALSE(CanMatmulScalar<decltype(a)>);
 }
 
-TEST_CASE(
-    "Matmul accepts mdspan and readers with just rank extents and indexing",
-    "[math][matmul]") {
+TEST_CASE("Matmul accepts mdspan and procedural readers", "[math][matmul]") {
   STATIC_REQUIRE(TensorLike<ProceduralMatrix>);
+  STATIC_REQUIRE_FALSE(TensorLike<UntypedMatrix>);
   STATIC_REQUIRE_FALSE(TensorLike<float>);
   double memory[]{1, 2, 3, 4, 5, 6};
   auto view = std::mdspan<double, std::extents<std::size_t, 3, 2>>{memory};

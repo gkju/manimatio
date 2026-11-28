@@ -16,13 +16,6 @@
 // These host types contain STL objects and require a matching C++ ABI.
 // Kernel launchers exchange buffers through cuda_ext.h instead.
 namespace math {
-enum class NodeType : std::uint32_t {
-  Constant,
-  Param,
-  Var,
-  IntrinsicOp,
-  OpaqueFunc
-};
 enum class ScalarKind : std::uint32_t {
   Bool,
   I8,

@@ -251,15 +251,9 @@ private:
     if constexpr (math::IsExpr<Scalar>) {
       // Construct a Matrix4x4 directly so evaluating it needs no tensor allocation.
       auto matrix = [&]<std::size_t... I>(std::index_sequence<I...>) {
-        using Constructor = math::Intrinsic<
-            math::IntrinsicOpType::TensorConstruct,
-            math::Matrix4x4(
-                math::expr_value_t<decltype(entries[I / 4][I % 4])>...)>;
-        return math::make_intrinsic(Constructor{math::Matrix4x4::Shape{}},
-                                    entries[I / 4][I % 4]...);
+        return math::construct<math::Matrix4x4>(entries[I / 4][I % 4]...);
       }(std::make_index_sequence<16>{});
-      return math::make_intrinsic<math::IntrinsicOpType::Cast, Transform>(
-          matrix);
+      return math::cast<Transform>(matrix);
     } else {
       math::Matrix4x4 matrix;
       for (std::size_t row = 0; row < 4; ++row)
@@ -293,9 +287,7 @@ private:
 template <math::IsExpr V>
   requires std::same_as<math::expr_value_t<V>, math::Vec3>
 auto Transform::translation(const V &offset) {
-  using enum math::IntrinsicOpType;
-  return translation(math::make_intrinsic<ElementAt>(offset, 0uz), math::make_intrinsic<ElementAt>(offset, 1uz),
-                     math::make_intrinsic<ElementAt>(offset, 2uz));
+  return translation(math::element(offset, 0uz), math::element(offset, 1uz), math::element(offset, 2uz));
 }
 
 } // namespace smodel
@@ -333,9 +325,8 @@ template <typename A, typename B>
            std::same_as<math::expr_value_t<A>, Transform> &&
            std::same_as<math::expr_value_t<B>, Transform>)
 auto operator*(const A &parent, const B &local) {
-  return math::make_intrinsic<math::IntrinsicOpType::Cast, Transform>(
-      math::matmul(detail::transform_matrix(parent),
-                   detail::transform_matrix(local)));
+  return math::cast<Transform>(math::matmul(detail::transform_matrix(parent),
+                                           detail::transform_matrix(local)));
 }
 
 template <typename T, typename Position>

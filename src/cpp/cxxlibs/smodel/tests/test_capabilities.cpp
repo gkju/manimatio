@@ -253,7 +253,6 @@ TEST_CASE("Literal transform authoring retains expression products",
   Circle circle;
   circle.translate(1, 0, 0).translate(2, 0, 0);
   const auto local = circle.local_transform();
-  REQUIRE(local.get_node()->get_node_type() == math::NodeType::IntrinsicOp);
   REQUIRE(local.evaluate()[0, 3] == 3);
 
   circle.rotate_z(std::numbers::pi / 2).scale(2);

@@ -230,7 +230,7 @@ template <typename T> class EmbeddingSet {
   }
 
   static Position push_direction(const Position &delta, std::size_t sibling, std::size_t siblings) {
-    auto axis = [&](std::size_t i) { return math::make_intrinsic<math::IntrinsicOpType::ElementAt>(delta, i); };
+    auto axis = [&](std::size_t i) { return math::element(delta, i); };
     const auto length = math::hypot(math::hypot(axis(0), axis(1)), axis(2));
     const double angle = 2 * std::numbers::pi * double(sibling) / double(siblings);
     const math::Vec3 fallback{{std::cos(angle), 0, std::sin(angle)}};
