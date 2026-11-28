@@ -1,9 +1,5 @@
-cmake_minimum_required(VERSION 3.28)
-include(${CMAKE_SOURCE_DIR}/cmake/AddCxxModuleLibraryAuto.cmake)
-include(${CMAKE_SOURCE_DIR}/cmake/AddCxxSnippets.cmake)
-include(${CMAKE_SOURCE_DIR}/cmake/AddCxxTests.cmake)
-
-
-add_cxx_module_library_auto(cxxlib_render ${CMAKE_CURRENT_LIST_DIR})
-add_cxx_snippets(cxxlib_render ${CMAKE_CURRENT_LIST_DIR})
-add_cxx_tests(cxxlib_render ${CMAKE_CURRENT_LIST_DIR})
+# src/authoring.cpp is a `module smodel;` unit: it defines Scene::render_still and
+# Scene::render_frames, which smodel declares but cannot define without importing
+# render. It compiles into this library, so code calling those members must link
+# cxxlib_render; cxxlib_smodel alone leaves them undefined.
+add_cxxlib(render DEPS cxxlib_smodel OpenColorIO::OpenColorIO OpenImageIO::OpenImageIO)

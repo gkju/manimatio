@@ -484,7 +484,8 @@ so future CUDA C++/JIT lowering can preserve the same semantics.
 `include/math/node_desc.hpp` defines their descriptor types and native scalar
 `type_descriptor<T>()`. Tensor and custom type descriptions remain in `math`.
 The `math` module re-exports the same classes. The `math_graph_headers` CMake
-target supplies the headers without importing modules or CPU kernels.
+target supplies the headers without importing modules or CPU kernels;
+`cxxlib_math` links it publicly, so its users get the same include path.
 
 CUDA backend `.cpp` code belongs in `cuda_ext/host`, with its sources listed
 explicitly in that directory's CMake file and built by the main Clang/libc++

@@ -85,6 +85,8 @@ endfunction()
 
 # Check the shared node headers in NVCC's host runtime.
 if(BUILD_TESTING)
+  # The sub-build compiles these test executables.
+  add_dependencies(tests cuda_ext_build)
   add_test(NAME cuda_graph_headers
     COMMAND "${cuda_library_dir}/test_graph_headers${CMAKE_EXECUTABLE_SUFFIX}")
   add_test(NAME cuda_dot_kernel

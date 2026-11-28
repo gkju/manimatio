@@ -50,12 +50,14 @@ reconfigure *args:
 clean:
     rm -rf {{build_dir}}
 
+# Regenerate clangd's module maps without compiling; render's collation covers every library it links
 modules-refresh:
-      ninja -C {{build_dir}} build.ninja
-      ninja -C {{build_dir}} CMakeFiles/cxxlibs.dir/CXX.dd
+    ninja -C {{build_dir}} build.ninja
+    ninja -C {{build_dir}} cxxlib_render/CMakeFiles/cxxlib_render.dir/CXX.dd
 
+# Build every library's modules, so clangd finds current BMIs
 modules-build:
-    cmake --build --preset {{preset}} --target cxxlibs
+    cmake --build --preset {{preset}} --target cxxlib_render
 
 watch-modules:
     watchexec --watch src/cpp/cxxlibs --exts ixx,hpp --debounce 500ms --restart -- just modules-build

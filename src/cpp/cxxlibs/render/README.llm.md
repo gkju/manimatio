@@ -199,7 +199,8 @@ clock value or tracked expression when rendering finishes or throws.
 `render::render_still(scene, file, options)` and
 `render::render_frames(scene, animator, directory, options)` are the render
 entry points; `scene.render_still(file)` and `scene.render_frames(animator, directory)`
-forward to them and link only with the render library. Each checks a
+forward to them. smodel declares those members, but `cxxlib_render` compiles their
+definitions, so a target that calls them links `cxxlib_render`. Each checks a
 destination before tracing into it. `render_frames` returns the number of EXRs
 written, starting at `frame-000000.exr`. Stills use the current playhead. EXRs retain float
 premultiplied ACEScg RGBA. PNG previews composite over a dark backdrop in

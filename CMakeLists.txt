@@ -11,8 +11,8 @@ option(ENABLE_LTO "ThinLTO over every C++ target and, when rustc shares clang's 
 if(ENABLE_LTO)
   include(CheckIPOSupported)
   check_ipo_supported()
-  # Set before any target exists, so cxxlibs, Catch2, the cxx bridge, tests and
-  # snippets all compile to bitcode and meet in one LTO link.
+  # Set before any target exists, so the cxxlib_* libraries, Catch2, the cxx bridge,
+  # tests and snippets all compile to bitcode and meet in one LTO link.
   set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
 set(ENABLE_CUDA_EXT "AUTO" CACHE STRING "Build the CUDA extension: AUTO, ON, or OFF")
@@ -69,15 +69,26 @@ target_link_libraries(rust_bridge INTERFACE OpenSSL::SSL OpenSSL::Crypto)
 # -----------------------
 include(CTest)
 if(BUILD_TESTING)
-  include(${CMAKE_SOURCE_DIR}/cmake/SetupCatch.cmake)
-  setup_catch()
+  FetchContent_Declare(
+    Catch2
+    GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+    GIT_TAG v3.13.0
+  )
+  FetchContent_MakeAvailable(Catch2)
+  list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
+  include(Catch)
 endif()
 
 # -----------------------
-# CXX modules
+# C++ module libraries, in dependency order
 # -----------------------
-include(${CMAKE_SOURCE_DIR}/cmake/LoadCxxLibs.cmake)
-load_cxxlibs("${CMAKE_SOURCE_DIR}/src/cpp/cxxlibs")
+add_custom_target(tests)
+# Snippets are EXCLUDE_FROM_ALL; build them with --target snippets.
+add_custom_target(snippets)
+include(${CMAKE_SOURCE_DIR}/cmake/CxxLib.cmake)
+foreach(lib IN ITEMS math gfx smodel render)
+  add_subdirectory(src/cpp/cxxlibs/${lib} cxxlib_${lib})
+endforeach()
 
 # -----------------------
 # Optional CUDA nvcc library (separate sub-build)
@@ -110,18 +121,3 @@ endif()
 # Graph inspection and authoring use the main C++ compiler and standard library.
 add_subdirectory(src/cpp/cuda_ext/host)
 
-# -----------------------
-# Snippet runner (build with: cmake --build <preset> --target snippets)
-# -----------------------
-get_property(_snippets GLOBAL PROPERTY ALL_SNIPPET_TARGETS)
-if(_snippets)
-  add_custom_target(snippets DEPENDS ${_snippets})
-endif()
-
-get_property(_tests GLOBAL PROPERTY ALL_TEST_TARGETS)
-if(_tests)
-  add_custom_target(tests DEPENDS ${_tests})
-  if(TARGET cuda_ext_build)
-    add_dependencies(tests cuda_ext_build)
-  endif()
-endif()
